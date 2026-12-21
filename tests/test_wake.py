@@ -72,10 +72,26 @@ def test_send_comment_and_coalesced_events_use_latest_revision(workspace: Path):
     assert len(dispatched) == 1
     assert len(calls) == 1
     argv, item = calls[0]
-    assert argv[:4] == ["claude", "-p", "--resume", "claude-session-1"]
+    assert argv[:6] == ["claude", "-p", "--permission-mode", "auto", "--resume", "claude-session-1"]
     assert proposal["id"] in argv[-1]
     assert len(dispatched[0]["events"]) == 2
     assert outbox_events(workspace) == []
+
+
+def test_headless_wake_adapters_pass_auto_approval_flags(workspace: Path):
+    expected = {
+        "claude": ("--permission-mode", "auto"),
+        "qwen-code": ("--approval-mode", "auto"),
+    }
+    for agent, (flag, value) in expected.items():
+        for session in ("agent-session-1", None):
+            proposal = core.submit(workspace, "a.txt", f"new {agent} {session}", agent=agent, session=session)
+            core.draft(workspace, proposal["id"], "h1", {"decision": "accepted", "body": ""})
+            core.submit_review(workspace, proposal["id"], "h1")
+            calls = []
+            wake.dispatch_once(workspace, spawn=lambda argv, cwd, item: calls.append(argv) or FakeProcess())
+            argv = calls[0]
+            assert argv[argv.index(flag) + 1] == value
 
 
 def test_missing_session_uses_cli_continue_fallback(workspace: Path):
