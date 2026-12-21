@@ -43,19 +43,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _atomic_json(file: Path, value: Any) -> None:
-    file.parent.mkdir(parents=True, exist_ok=True)
-    temporary = file.with_name(f".{file.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, file)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def topic_path(root: str | Path, topic: str) -> Path:
     session, review = parse_topic(topic)
     workspace = Path(root).resolve()
@@ -76,9 +63,23 @@ def check_available(root: str | Path, topic: str) -> None:
 def register(root: str | Path, topic: str, session: str, review: str, proposal: str) -> dict[str, Any]:
     if topic != topic_for(session, review):
         raise ValueError("Invalid topic")
-    check_available(root, topic)
     meta = {"version": 1, "topic": topic, "sessionId": session, "reviewId": review, "proposal": proposal}
-    _atomic_json(meta_path(root, topic), meta)
+    path = meta_path(root, topic)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise ValueError("Review ID already exists for this session") from None
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+    except BaseException:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
     return meta
 
 

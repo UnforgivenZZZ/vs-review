@@ -205,7 +205,14 @@ def submit(
     }
     file = safe(root, f".pair-review/proposals/{proposal['id']}.dff", True)
     json_write(file, proposal)
-    topics.register(root, topic, session_id, review, identifier)
+    try:
+        topics.register(root, topic, session_id, review, identifier)
+    except ValueError:
+        try:
+            file.unlink()
+        except OSError:
+            pass
+        raise
     return {
         "id": proposal["id"],
         "sessionId": session_id,
@@ -310,12 +317,21 @@ def load(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "Invalid text",
     )
     _assert(isinstance(proposal["title"], str) and isinstance(proposal["agent"], str), "Invalid metadata")
+    has_identity = proposal.get("sessionId") is not None or proposal.get("reviewId") is not None
     session_id = proposal.get("sessionId")
     review_id = proposal.get("reviewId") or proposal["id"]
     session_id = topics.validate_session(session_id if session_id is not None else "legacy")
     review_id = topics.validate_review(review_id)
     topic = topics.topic_for(session_id, review_id)
     _assert(proposal.get("topic", topic) == topic, "Invalid topic metadata")
+    if has_identity:
+        meta = topics.resolve(root, topic, session_id)
+        _assert(meta["reviewId"] == review_id and meta["proposal"] == proposal_id, "Topic metadata does not match proposal")
+    else:
+        try:
+            topics.resolve(root, topic, session_id)
+        except ValueError:
+            topics.register(root, topic, session_id, review_id, proposal_id)
     proposal["sessionId"] = session_id
     proposal["reviewId"] = review_id
     proposal["topic"] = topic
