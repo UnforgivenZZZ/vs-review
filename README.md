@@ -35,7 +35,7 @@ The CLI only exposes agent operations: `propose`, `revise`, `feedback`, `progres
 - Isolation between drafts and submitted feedback, with submission scopes for one hunk, one thread, one comment, or the entire proposal.
 - Inline single-line and multi-line discussions on either the original or proposed side, preserving `threadId`, line ranges, side, and `quotedCode`.
 - Automatic display of agent `reply-thread` responses in the original thread and review panel without refreshing.
-- CLI wake adapters that push published feedback back into the agent's own session for OpenCode, Claude Code, Codex CLI, and Qwen Code with no agent polling or wait command, plus custom adapter commands.
+- CLI wake adapters that push published feedback back into the agent's own session for OpenCode, Claude Code, Codex CLI, and Qwen Code with no agent polling or wait command, plus custom adapter commands. Wake adapters are agent-specific: each code agent CLI has its own non-interactive command format, session resume syntax, and permission/approval flags, so a new agent or a CLI change requires adapting its adapter parameters.
 - Independent Send comment actions that do not submit other comments or code decisions.
 - Draft preservation when submission conflicts occur, preventing newer user work from being overwritten; safe withdrawal for new files.
 - UTF-8, BOM, CRLF, new empty files, a 1 MiB file limit, atomic writes, and interrupted-transaction recovery.
@@ -135,6 +135,8 @@ Workspace overrides live in `.pair-review/wake.json`:
   }
 }
 ```
+
+Wake adapters are agent-specific: every code agent CLI has its own non-interactive command format, session resume syntax, and permission/approval flags, so supporting a new agent or following a CLI change means updating that agent's adapter command (and verifying a headless one-shot run can invoke `pair-review`).
 
 Adapter entries can be added or overridden; `null`, `false`, or `{"disabled": true}` disables one. Built-in adapters pass their headless auto-approval flags (`opencode --auto`, `claude --permission-mode auto`, `codex --sandbox workspace-write`, `qwen --approval-mode auto-edit --allowed-tools run_shell_command`) because non-interactive runs have no terminal to answer permission prompts; Qwen Code's `auto` mode does not enable tools in `-p` runs, so its adapter uses `auto-edit` plus a shell tool allowlist. Woken agents can be configured to auto-approve all non-destructive tools while still requiring approval for deletion: for OpenCode, put allow rules first and deletion commands (`rm *`, `rmdir *`, `git clean *`, `git rm *`, `find *-delete*`) last with `"effect": "ask"` in `opencode.json` `permissions`; for other agents pass their equivalent permission/sandbox flags in the adapter command. Wake logs are written to `.pair-review/wake/logs/` and `.pair-review/wake/wake.log`; failed spawns are retained in the outbox with `"status": "failed"`.
 

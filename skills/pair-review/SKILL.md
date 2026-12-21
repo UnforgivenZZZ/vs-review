@@ -9,6 +9,10 @@ Use the local `pair-review` CLI from the project root to submit complete candida
 
 All commands print JSON to stdout. Errors print JSON to stderr and return a non-zero exit code. Run `pair-review --help` if you need the command list.
 
+## Agent CLI differences
+
+Wake adapters are agent-specific: each coding agent CLI has its own non-interactive command format, session resume syntax, and permission/approval flags. Pair Review ships built-in adapters for OpenCode, Claude Code, Codex CLI, and Qwen Code in `src/pair_review/agents.py`, but when you use a different agent, when an agent's CLI format changes, or when a woken session has tools denied, you must adapt the CLI parameters or override the adapter in `.pair-review/wake.json`. For example, Qwen Code headless `-p` runs need `--approval-mode auto-edit --allowed-tools run_shell_command`, and Claude Code `-p` runs need `--permission-mode auto`. Before relying on wake, verify that a headless one-shot run of the agent can execute `pair-review`.
+
 ## Propose one logical change
 
 1. Confirm the `pair-review` CLI is available in your shell. If it is unavailable, ask the user to install/link it rather than falling back to direct source edits.
