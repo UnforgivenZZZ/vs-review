@@ -19,24 +19,42 @@ async def _exercise(workspace: Path):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = await session.list_tools()
-            assert {tool.name for tool in tools.tools} == {"propose", "revise", "feedback", "wait", "progress", "clear_progress", "reply", "reply_thread"}
+            assert {tool.name for tool in tools.tools} == {
+                "propose",
+                "revise",
+                "feedback",
+                "progress",
+                "clear_progress",
+                "reply",
+                "reply_thread",
+            }
+            assert "wait" not in {tool.name for tool in tools.tools}
             candidate = workspace / ".pair-review/candidates/a.txt"
             candidate.parent.mkdir(parents=True)
             candidate.write_text("new", encoding="utf-8")
             proposed = await session.call_tool(
                 "propose",
-                {"target": "a.txt", "candidate": ".pair-review/candidates/a.txt", "title": "MCP test", "agent": "pytest"},
+                {
+                    "target": "a.txt",
+                    "candidate": ".pair-review/candidates/a.txt",
+                    "title": "MCP test",
+                    "agent": "pytest",
+                    "session": "ses_mcp_test",
+                },
             )
             assert not proposed.isError
             proposal = proposed.structuredContent
+            assert core.load(workspace, proposal["id"])["sessionId"] == "ses_mcp_test"
             assert core.read_text(workspace / "a.txt") == "one\ntwo\nthree\nfour\n"
             initial = await session.call_tool("feedback", {"proposal_id": proposal["id"]})
             revision = initial.structuredContent["revision"]
-            timeout = await session.call_tool("wait", {"proposal_id": proposal["id"], "timeout": 0, "since": revision})
-            assert timeout.structuredContent["waitStatus"] == "timeout"
+            assert initial.structuredContent["hunks"][0]["status"] == "pending"
             core.comment(workspace, proposal["id"], "h1", "Please explain", "reviewer")
-            update = await session.call_tool("wait", {"proposal_id": proposal["id"], "timeout": 0, "since": revision})
-            assert update.structuredContent["waitStatus"] == "update"
+            update = await session.call_tool("feedback", {"proposal_id": proposal["id"]})
+            assert update.structuredContent["comments"][0]["body"] == "Please explain"
+            assert update.structuredContent["revision"] != revision
+            missing = await session.call_tool("wait", {"proposal_id": proposal["id"]})
+            assert missing.isError
             thinking = await session.call_tool(
                 "progress",
                 {"proposal_id": proposal["id"], "hunk": "h1", "summary": "Checking the API contract", "agent": "pytest"},
@@ -70,6 +88,7 @@ async def _exercise(workspace: Path):
             revised = await session.call_tool("revise", {"proposal_id": proposal["id"], "candidate": ".pair-review/candidates/a.txt"})
             assert revised.structuredContent["id"] == proposal["id"]
             assert revised.structuredContent["proposalRevision"] == 2
+            assert core.load(workspace, proposal["id"])["sessionId"] == "ses_mcp_test"
             history = await session.call_tool("feedback", {"proposal_id": proposal["id"]})
             assert len(history.structuredContent["comments"]) == 4
             outside = await session.call_tool("propose", {"target": "a.txt", "candidate": "/outside/candidate"})

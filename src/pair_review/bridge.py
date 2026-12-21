@@ -8,6 +8,7 @@ from typing import Any
 
 from . import core
 from .views import language, render_html
+from .wake import WakeWorker
 
 
 class ReviewBridge:
@@ -15,6 +16,7 @@ class ReviewBridge:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise ValueError("Workspace root does not exist")
+        self.wake = WakeWorker(self.root)
 
     def _proposal(self, proposal_id: str) -> dict[str, Any]:
         return core.load(self.root, proposal_id)
@@ -71,9 +73,11 @@ class ReviewBridge:
             core.draft(self.root, proposal_id, params["hunk"], params["value"])
             core.send_draft_comment(self.root, proposal_id, params["hunk"])
             current_state = core.state(self.root, self._proposal(proposal_id))
+            self.wake.notify()
             return {**self._review_state(proposal_id), "hunk": params["hunk"], "draft": current_state.get("drafts", {}).get(params["hunk"])}
         if method == "submitReview":
             core.submit_review(self.root, proposal_id, params.get("scope", "all"))
+            self.wake.notify()
             return self._review_state(proposal_id)
         if method == "saveInlineDraft":
             item = core.save_inline_draft(self.root, proposal_id, params["anchor"], params["body"], params.get("options"))
@@ -86,17 +90,21 @@ class ReviewBridge:
 
 def serve(root: str | Path) -> None:
     bridge = ReviewBridge(root)
-    for line in sys.stdin:
-        request_id: Any = None
-        try:
-            request = json.loads(line)
-            request_id = request.get("id")
-            result = bridge.handle(request["method"], request.get("params") or {})
-            response = {"id": request_id, "result": result}
-        except Exception as error:
-            response = {"id": request_id, "error": {"message": str(error)}}
-        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+    bridge.wake.start()
+    try:
+        for line in sys.stdin:
+            request_id: Any = None
+            try:
+                request = json.loads(line)
+                request_id = request.get("id")
+                result = bridge.handle(request["method"], request.get("params") or {})
+                response = {"id": request_id, "result": result}
+            except Exception as error:
+                response = {"id": request_id, "error": {"message": str(error)}}
+            sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    finally:
+        bridge.wake.stop()
 
 
 def main() -> None:

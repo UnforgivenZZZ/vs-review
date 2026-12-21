@@ -14,6 +14,7 @@ from typing import Any
 
 LIMIT = 1024 * 1024
 UUID_RE = re.compile(r"^[a-f0-9-]{36}$")
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 
 
 def _assert(condition: bool, message: str) -> None:
@@ -152,9 +153,32 @@ def render(proposal: dict[str, Any], decisions: dict[str, str], include_pending:
     return "".join(result)
 
 
-def submit(root: str | Path, target: str, after: str, title: str = "Agent proposal", agent: str = "terminal-agent") -> dict[str, Any]:
+def validate_session(session: Any) -> str | None:
+    if session is None:
+        return None
+    _assert(isinstance(session, str) and bool(SESSION_RE.fullmatch(session)), "Invalid session ID")
+    return session
+
+
+def _enqueue_wake(root: str | Path, proposal: dict[str, Any]) -> None:
+    try:
+        from . import wake
+        wake.enqueue(root, proposal)
+    except (OSError, ValueError):
+        pass
+
+
+def submit(
+    root: str | Path,
+    target: str,
+    after: str,
+    title: str = "Agent proposal",
+    agent: str = "terminal-agent",
+    session: str | None = None,
+) -> dict[str, Any]:
     before = read_text(safe(root, target))
     _assert(isinstance(after, str) and len(after.encode("utf-8")) <= LIMIT and "\0" not in after, "Expected UTF-8 text up to 1 MiB")
+    session = validate_session(session)
     hunks = diff(before, after)
     _assert(bool(hunks), "No changes to propose")
     proposal = {
@@ -163,6 +187,7 @@ def submit(root: str | Path, target: str, after: str, title: str = "Agent propos
         "path": target,
         "title": title,
         "agent": agent,
+        "sessionId": session,
         "createdAt": _now(),
         "proposalRevision": 1,
         "before": before,
@@ -203,10 +228,18 @@ def revision_state(proposal: dict[str, Any], previous: dict[str, Any]) -> dict[s
     }
 
 
-def revise(root: str | Path, proposal_id: str, after: str, title: str | None = None, agent: str | None = None) -> dict[str, Any]:
+def revise(
+    root: str | Path,
+    proposal_id: str,
+    after: str,
+    title: str | None = None,
+    agent: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
     proposal = load(root, proposal_id)
     current_state = state(root, proposal)
     _assert(isinstance(after, str) and len(after.encode("utf-8")) <= LIMIT and "\0" not in after, "Expected UTF-8 text up to 1 MiB")
+    session = validate_session(session)
     before = read_text(safe(root, proposal["path"]))
     hunks = diff(before, after)
     _assert(bool(hunks), "No changes to propose")
@@ -217,6 +250,7 @@ def revise(root: str | Path, proposal_id: str, after: str, title: str | None = N
         **proposal,
         "title": title or proposal["title"],
         "agent": agent or proposal["agent"],
+        "sessionId": session if session is not None else proposal.get("sessionId"),
         "proposalRevision": previous_revision + 1,
         "revisedAt": _now(),
         "before": before,
@@ -255,6 +289,7 @@ def load(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "Invalid text",
     )
     _assert(isinstance(proposal["title"], str) and isinstance(proposal["agent"], str), "Invalid metadata")
+    proposal["sessionId"] = validate_session(proposal.get("sessionId"))
     proposal["proposalRevision"] = proposal_revision(proposal)
     safe(root, proposal["path"])
     proposal["hunks"] = diff(proposal["before"], proposal["after"])
@@ -492,6 +527,7 @@ def submit_review(root: str | Path, proposal_id: str, scope: str = "all") -> dic
         else:
             atomic(target, after)
     json_write(state_path(root, proposal_id), next_state)
+    _enqueue_wake(root, proposal)
     return next_state
 
 
@@ -507,6 +543,7 @@ def send_draft_comment(root: str | Path, proposal_id: str, hunk: str) -> dict[st
     else:
         current_state.get("drafts", {}).pop(hunk, None)
     json_write(state_path(root, proposal_id), current_state)
+    _enqueue_wake(root, proposal)
     return published
 
 
