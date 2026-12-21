@@ -34,20 +34,28 @@ def test_cli_end_to_end_without_mcp(workspace: Path):
         "CLI test",
         "--agent",
         "opencode",
-        "--topic",
-        "as1-cr1",
+        "--session",
+        "as1",
+        "--review-id",
+        "cr1",
     )
     assert proposed.returncode == 0, proposed.stderr
     proposal = json.loads(proposed.stdout)
-    assert proposal["topic"] == "as1-cr1"
+    assert proposal["sessionId"] == "as1"
+    assert proposal["reviewId"] == "cr1"
+    assert proposal["topic"] == "as1@cr1"
     assert core.read_text(workspace / "a.txt") == "one\ntwo\nthree\nfour\n"
-    assert core.load(workspace, proposal["id"])["topic"] == "as1-cr1"
+    loaded = core.load(workspace, proposal["id"])
+    assert loaded["sessionId"] == "as1"
+    assert loaded["reviewId"] == "cr1"
+    assert loaded["topic"] == "as1@cr1"
 
     initial = run_cli(workspace, "feedback", proposal["id"])
     assert initial.returncode == 0
     first = json.loads(initial.stdout)
     revision = first["revision"]
-    assert first["topic"] == "as1-cr1"
+    assert first["topic"] == "as1@cr1"
+    assert first["sessionId"] == "as1"
     assert first["hunks"][0]["status"] == "pending"
 
     core.comment(workspace, proposal["id"], "h1", "Please explain", "reviewer")
@@ -132,8 +140,9 @@ def test_cli_end_to_end_without_mcp(workspace: Path):
     assert revised.returncode == 0, revised.stderr
     revised_result = json.loads(revised.stdout)
     assert revised_result["proposalRevision"] == 2
-    assert revised_result["topic"] == "as1-cr1"
-    assert core.load(workspace, proposal["id"])["topic"] == "as1-cr1"
+    assert revised_result["topic"] == "as1@cr1"
+    assert revised_result["sessionId"] == "as1"
+    assert revised_result["reviewId"] == "cr1"
 
     cleared = run_cli(workspace, "clear-progress", proposal["id"])
     assert cleared.returncode == 0
@@ -175,7 +184,8 @@ def test_cli_reports_missing_candidate_and_workspace_errors(workspace: Path):
 
 
 def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
-    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", topic="as1-cr2")
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as2", review_id="cr2")
+    assert proposal["topic"] == "as2@cr2"
     baseline = proposal["revision"]
     process = subprocess.Popen(
         [
@@ -185,7 +195,9 @@ def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
             "--workspace",
             str(workspace),
             "subscribe",
-            "as1-cr2",
+            "as2@cr2",
+            "--session",
+            "as2",
             "--since",
             baseline,
             "--poll",
@@ -204,7 +216,9 @@ def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
         stdout, stderr = process.communicate(timeout=8)
         assert process.returncode == 0, stderr
         event = json.loads(stdout)
-        assert event["topic"] == "as1-cr2"
+        assert event["topic"] == "as2@cr2"
+        assert event["sessionId"] == "as2"
+        assert event["reviewId"] == "cr2"
         assert event["proposal"] == proposal["id"]
         assert event["revision"] == core.feedback(workspace, proposal["id"])["revision"]
         assert event["revision"] != baseline
@@ -213,38 +227,125 @@ def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
             process.kill()
             process.wait(timeout=5)
 
-    # A subscriber starting with an old revision returns immediately after an update.
-    immediate = run_cli(workspace, "subscribe", "as1-cr2", "--since", baseline)
+    immediate = run_cli(workspace, "subscribe", "as2@cr2", "--session", "as2", "--since", baseline)
     assert immediate.returncode == 0
     assert json.loads(immediate.stdout)["proposal"] == proposal["id"]
 
 
-def test_topic_validation_and_feedback_only_publish(workspace: Path):
+def test_topics_are_isolated_by_session_and_review(workspace: Path):
+    first = core.submit(workspace, "a.txt", "one-change", agent="opencode", session="as1", review_id="cr1")
+    second = core.submit(workspace, "a.txt", "two-change", agent="opencode", session="as2", review_id="cr1")
+    assert first["topic"] == "as1@cr1"
+    assert second["topic"] == "as2@cr1"
+
+    # A session cannot subscribe to another session's topic, even with the same review ID.
+    wrong = run_cli(workspace, "subscribe", "as1@cr1", "--session", "as2", "--since", first["revision"])
+    assert wrong.returncode == 1
+    assert "does not belong to this session" in json.loads(wrong.stderr)["error"]["message"]
+
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pair_review.cli",
+            "--workspace",
+            str(workspace),
+            "subscribe",
+            "as2@cr1",
+            "--session",
+            "as2",
+            "--since",
+            second["revision"],
+            "--poll",
+            "0.05",
+        ],
+        cwd=workspace,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(0.2)
+        # Publishing feedback for session as1 must not wake session as2's subscriber.
+        core.draft(workspace, first["id"], "general", {"body": "for as1 only"})
+        core.submit_review(workspace, first["id"], "general")
+        time.sleep(0.25)
+        assert process.poll() is None
+        # Publishing feedback for as2/cr1 wakes only its own subscriber.
+        core.draft(workspace, second["id"], "general", {"body": "for as2 only"})
+        core.submit_review(workspace, second["id"], "general")
+        stdout, stderr = process.communicate(timeout=8)
+        assert process.returncode == 0, stderr
+        event = json.loads(stdout)
+        assert event["sessionId"] == "as2"
+        assert event["reviewId"] == "cr1"
+        assert event["proposal"] == second["id"]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_topic_identity_validation_and_feedback_only_publish(workspace: Path):
     candidate = workspace / ".pair-review" / "candidates" / "a.txt"
     candidate.parent.mkdir(parents=True)
     candidate.write_text("new", encoding="utf-8")
-    bad = run_cli(
+    bad_session = run_cli(
         workspace,
         "propose",
         "--target",
         "a.txt",
         "--candidate",
         ".pair-review/candidates/a.txt",
-        "--topic",
+        "--session",
+        "../escape",
+        "--review-id",
+        "cr1",
+    )
+    assert bad_session.returncode == 1
+    assert "session" in json.loads(bad_session.stderr)["error"]["message"].lower()
+    bad_review = run_cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--session",
+        "as1",
+        "--review-id",
         "../escape",
     )
-    assert bad.returncode == 1
-    assert "topic" in json.loads(bad.stderr)["error"]["message"].lower()
+    assert bad_review.returncode == 1
+    assert "review" in json.loads(bad_review.stderr)["error"]["message"].lower()
 
-    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", topic="as1-cr3")
-    assert topics.latest(workspace, "as1-cr3") is None
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as1", review_id="cr3")
+    duplicate = run_cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--session",
+        "as1",
+        "--review-id",
+        "cr3",
+    )
+    assert duplicate.returncode == 1
+    assert "already exists" in json.loads(duplicate.stderr)["error"]["message"].lower()
+
+    assert topics.latest(workspace, "as1@cr3") is None
     core.draft(workspace, proposal["id"], "h1", {"decision": "accepted", "body": "draft"})
-    assert topics.latest(workspace, "as1-cr3") is None
+    assert topics.latest(workspace, "as1@cr3") is None
     core.comment(workspace, proposal["id"], "h1", "agent reply", "opencode")
-    assert topics.latest(workspace, "as1-cr3") is None
+    assert topics.latest(workspace, "as1@cr3") is None
     core.draft(workspace, proposal["id"], "general", {"body": "send now"})
     core.send_draft_comment(workspace, proposal["id"], "general")
-    event = topics.latest(workspace, "as1-cr3")
+    event = topics.latest(workspace, "as1@cr3")
     assert event is not None
+    assert event["topic"] == "as1@cr3"
+    assert event["sessionId"] == "as1"
+    assert event["reviewId"] == "cr3"
     assert event["proposal"] == proposal["id"]
     assert event["kind"] == "feedback"

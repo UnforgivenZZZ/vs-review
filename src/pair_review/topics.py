@@ -9,36 +9,120 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-TOPIC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+REVIEW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+TOPIC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,255}$")
 
 
-def validate_topic(topic: Any) -> str:
+def validate_session(session: Any) -> str:
+    if not isinstance(session, str) or not SESSION_RE.fullmatch(session):
+        raise ValueError("Invalid session ID")
+    return session
+
+
+def validate_review(review: Any) -> str:
+    if not isinstance(review, str) or not REVIEW_RE.fullmatch(review):
+        raise ValueError("Invalid review ID")
+    return review
+
+
+def topic_for(session: str, review: str) -> str:
+    return f"{validate_session(session)}@{validate_review(review)}"
+
+
+def parse_topic(topic: Any) -> tuple[str, str]:
     if not isinstance(topic, str) or not TOPIC_RE.fullmatch(topic):
         raise ValueError("Invalid topic")
-    return topic
+    parts = topic.split("@")
+    if len(parts) != 2:
+        raise ValueError("Invalid topic")
+    return validate_session(parts[0]), validate_review(parts[1])
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _atomic_json(file: Path, value: Any) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = file.with_name(f".{file.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, file)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def topic_path(root: str | Path, topic: str) -> Path:
+    session, review = parse_topic(topic)
     workspace = Path(root).resolve()
-    return workspace / ".pair-review" / "topics" / f"{validate_topic(topic)}.jsonl"
+    return workspace / ".pair-review" / "topics" / f"{topic_for(session, review)}.jsonl"
+
+
+def meta_path(root: str | Path, topic: str) -> Path:
+    session, review = parse_topic(topic)
+    workspace = Path(root).resolve()
+    return workspace / ".pair-review" / "topics" / f"{topic_for(session, review)}.json"
+
+
+def check_available(root: str | Path, topic: str) -> None:
+    if meta_path(root, topic).exists():
+        raise ValueError("Review ID already exists for this session")
+
+
+def register(root: str | Path, topic: str, session: str, review: str, proposal: str) -> dict[str, Any]:
+    if topic != topic_for(session, review):
+        raise ValueError("Invalid topic")
+    check_available(root, topic)
+    meta = {"version": 1, "topic": topic, "sessionId": session, "reviewId": review, "proposal": proposal}
+    _atomic_json(meta_path(root, topic), meta)
+    return meta
+
+
+def resolve(root: str | Path, topic: str, session: str | None = None) -> dict[str, Any]:
+    parsed_session, parsed_review = parse_topic(topic)
+    try:
+        meta = json.loads(meta_path(root, topic).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError("Unknown topic") from None
+    except (OSError, json.JSONDecodeError):
+        raise ValueError("Invalid topic metadata") from None
+    if (
+        not isinstance(meta, dict)
+        or meta.get("version") != 1
+        or meta.get("topic") != topic
+        or meta.get("sessionId") != parsed_session
+        or meta.get("reviewId") != parsed_review
+        or not isinstance(meta.get("proposal"), str)
+    ):
+        raise ValueError("Invalid topic metadata")
+    if session is not None and meta["sessionId"] != validate_session(session):
+        raise ValueError("Topic does not belong to this session")
+    return meta
 
 
 def publish(
     root: str | Path,
     topic: str,
+    session: str,
+    review: str,
     proposal: str,
     proposal_revision: int,
     revision: str,
     kind: str = "feedback",
 ) -> dict[str, Any]:
+    meta = resolve(root, topic, session)
+    if meta["reviewId"] != review or meta["proposal"] != proposal:
+        raise ValueError("Topic does not belong to this proposal")
     event = {
         "version": 1,
         "id": str(uuid.uuid4()),
-        "topic": validate_topic(topic),
+        "topic": topic,
+        "sessionId": session,
+        "reviewId": review,
         "proposal": proposal,
         "proposalRevision": proposal_revision,
         "revision": revision,
@@ -70,30 +154,46 @@ def latest(root: str | Path, topic: str) -> dict[str, Any] | None:
     return None
 
 
+def _matches(event: dict[str, Any], meta: dict[str, Any]) -> bool:
+    return (
+        event.get("topic") == meta["topic"]
+        and event.get("sessionId") == meta["sessionId"]
+        and event.get("reviewId") == meta["reviewId"]
+        and event.get("proposal") == meta["proposal"]
+    )
+
+
 def subscribe(
     root: str | Path,
     topic: str,
+    session: str,
     since: str | None = None,
     poll: float = 0.2,
     timeout: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    validate_topic(topic)
+    meta = resolve(root, topic, session)
     if poll <= 0:
         raise ValueError("Poll interval must be positive")
     baseline_id: str | None = None
     if since is None:
         baseline = latest(root, topic)
-        baseline_id = baseline.get("id") if baseline is not None else None
+        if baseline is not None:
+            if not _matches(baseline, meta):
+                raise ValueError("Topic event does not belong to this subscriber")
+            baseline_id = baseline.get("id")
     deadline = None if timeout is None else clock() + timeout
     while True:
         event = latest(root, topic)
-        if since is None:
-            if event is not None and event.get("id") != baseline_id:
+        if event is not None:
+            if not _matches(event, meta):
+                raise ValueError("Topic event does not belong to this subscriber")
+            if since is None:
+                if event.get("id") != baseline_id:
+                    return event
+            elif event.get("revision") != since:
                 return event
-        elif event is not None and event.get("revision") != since:
-            return event
         if deadline is not None and clock() >= deadline:
             raise TimeoutError("Timed out waiting for topic update")
         sleep(poll)

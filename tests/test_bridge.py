@@ -26,17 +26,19 @@ def test_bridge_uses_same_python_review_engine(workspace: Path):
 
 
 def test_bridge_publishes_topic_event_for_submit_and_send_comment(workspace: Path):
-    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", topic="as1-bridge")
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as1", review_id="bridge")
     bridge = ReviewBridge(workspace)
     bridge.handle("draft", {"id": proposal["id"], "hunk": "h1", "value": {"decision": "accepted", "body": "review"}})
     bridge.handle("submitReview", {"id": proposal["id"], "scope": "h1"})
-    first = topics.latest(workspace, "as1-bridge")
+    first = topics.latest(workspace, "as1@bridge")
     assert first is not None
     assert first["proposal"] == proposal["id"]
+    assert first["sessionId"] == "as1"
+    assert first["reviewId"] == "bridge"
     assert first["revision"] == core.feedback(workspace, proposal["id"])["revision"]
     bridge.handle("draft", {"id": proposal["id"], "hunk": "general", "value": {"body": "question"}})
     bridge.handle("sendComment", {"id": proposal["id"], "hunk": "general", "value": {"body": "question"}})
-    second = topics.latest(workspace, "as1-bridge")
+    second = topics.latest(workspace, "as1@bridge")
     assert second is not None
     assert second["id"] != first["id"]
     assert second["revision"] != first["revision"]

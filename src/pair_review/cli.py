@@ -53,20 +53,21 @@ def _parser() -> argparse.ArgumentParser:
     propose.add_argument("--candidate", required=True, help="Complete candidate file inside the workspace")
     propose.add_argument("--title", default="Agent proposal")
     propose.add_argument("--agent", help="Agent name stored on the proposal")
-    propose.add_argument("--topic", help="Pub/sub topic for feedback events (defaults to the proposal ID)")
+    propose.add_argument("--session", help="Agent session ID; topic is scoped to this session (generated if omitted)")
+    propose.add_argument("--review-id", help="Review ID unique within the session (defaults to proposal ID)")
 
     revise = subcommands.add_parser("revise", help="Refresh a proposal in place while preserving discussion history")
     revise.add_argument("proposal_id")
     revise.add_argument("--candidate", required=True, help="Complete candidate file inside the workspace")
     revise.add_argument("--title")
     revise.add_argument("--agent")
-    revise.add_argument("--topic")
 
     feedback = subcommands.add_parser("feedback", help="Read submitted decisions and published comments")
     feedback.add_argument("proposal_id")
 
     subscribe = subcommands.add_parser("subscribe", help="Wait for the next published feedback event on a topic")
     subscribe.add_argument("topic")
+    subscribe.add_argument("--session", required=True, help="Agent session ID that owns the topic")
     subscribe.add_argument("--since", help="Last observed feedback revision; returns immediately if newer")
     subscribe.add_argument("--poll", type=float, default=0.2, help="Local filesystem poll interval in seconds")
     subscribe.add_argument("--timeout", type=float, help="Optional timeout in seconds (default: wait forever)")
@@ -106,18 +107,33 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
         after = core.read_text(candidate)
         if after is None:
             raise ValueError("Candidate file missing")
-        return core.submit(workspace, arguments.target, after, arguments.title, _agent(arguments), arguments.topic)
+        return core.submit(
+            workspace,
+            arguments.target,
+            after,
+            arguments.title,
+            _agent(arguments),
+            arguments.session,
+            arguments.review_id,
+        )
     if command == "revise":
         agent = _agent(arguments) if arguments.agent else None
         candidate = _candidate(workspace, arguments.candidate)
         after = core.read_text(candidate)
         if after is None:
             raise ValueError("Candidate file missing")
-        return core.revise(workspace, arguments.proposal_id, after, arguments.title, agent, arguments.topic)
+        return core.revise(workspace, arguments.proposal_id, after, arguments.title, agent)
     if command == "feedback":
         return core.feedback(workspace, arguments.proposal_id)
     if command == "subscribe":
-        return topics.subscribe(workspace, arguments.topic, arguments.since, arguments.poll, arguments.timeout)
+        return topics.subscribe(
+            workspace,
+            arguments.topic,
+            arguments.session,
+            arguments.since,
+            arguments.poll,
+            arguments.timeout,
+        )
     if command == "progress":
         return core.progress(
             workspace,

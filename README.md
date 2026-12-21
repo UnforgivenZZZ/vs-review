@@ -89,9 +89,9 @@ Use pair-review to modify src/example.py and separate reading from parsing.
 The Skill guides the agent through this workflow:
 
 1. Write a complete candidate under `.pair-review/candidates/`.
-2. Run `pair-review propose --target <path> --candidate <path> --title <intent> --agent <agent> --topic <topic>` while leaving the source file unchanged. Save the returned `topic` and `revision`.
+2. Run `pair-review propose --target <path> --candidate <path> --title <intent> --agent <agent> --session <session-id> --review-id <review-id>` while leaving the source file unchanged. Save the returned `sessionId`, `topic`, and `revision`.
 3. Open the review panel and full diff automatically in the current VS Code window.
-4. Start a background task using the agent harness's background execution mode that runs `pair-review subscribe <topic> --since <revision>` and wakes the session when it completes; then end the turn without polling.
+4. Start a background task using the agent harness's background execution mode that runs `pair-review subscribe <topic> --session <session-id> --since <revision>` and wakes the session when it completes; then end the turn without polling.
 5. When the monitor exits after published feedback, run `pair-review feedback <proposal_id>`, respond through `reply`/`reply-thread` or `revise`, and start a fresh background monitor with the new revision.
 6. After the reviewer submits, let the Python core apply the accepted hunks. A comment or draft never constitutes approval.
 
@@ -101,10 +101,10 @@ All commands print JSON to stdout. Errors print JSON to stderr and exit non-zero
 
 | Command | Purpose |
 | --- | --- |
-| `pair-review propose --target <path> --candidate <path> [--title ...] [--agent ...] [--topic ...]` | Create a single-file proposal from a complete candidate without modifying the source file; returns `id`, `topic`, `revision`, and hunk IDs |
-| `pair-review revise <proposal_id> --candidate <path> [--title ...] [--agent ...] [--topic ...]` | Refresh the same proposal and tab in place while preserving discussion history; returns `topic` and `revision` |
-| `pair-review feedback <proposal_id>` | Read submitted decisions and published comments, including `topic` and `revision` |
-| `pair-review subscribe <topic> [--since <revision>] [--poll <seconds>]` | Block locally until the topic has a feedback event newer than `--since`, print the event JSON, and exit; no model call while waiting |
+| `pair-review propose --target <path> --candidate <path> [--title ...] [--agent ...] [--session <session-id>] [--review-id <review-id>]` | Create a single-file proposal from a complete candidate without modifying the source file; returns `id`, `sessionId`, `reviewId`, `topic`, `revision`, and hunk IDs |
+| `pair-review revise <proposal_id> --candidate <path> [--title ...] [--agent ...]` | Refresh the same proposal and tab in place while preserving discussion history, session/review identity, and topic; returns `topic` and `revision` |
+| `pair-review feedback <proposal_id>` | Read submitted decisions and published comments, including `sessionId`, `reviewId`, `topic`, and `revision` |
+| `pair-review subscribe <topic> --session <session-id> [--since <revision>] [--poll <seconds>]` | Verify the topic belongs to that session and block locally until the topic has a feedback event newer than `--since`, print the event JSON, and exit; no model call while waiting |
 | `pair-review progress <proposal_id> --summary <text> [--hunk <h1\|general>] [--thread-id <id>] [--agent ...]` | Publish a short live reasoning/work summary without changing feedback or source files |
 | `pair-review clear-progress <proposal_id> [--hunk ...] [--thread-id ...] [--agent ...]` | Clear an unfinished summary when no formal reply will be sent |
 | `pair-review reply <proposal_id> --hunk <hunk> (--body <text> \| --body-file <path\|->) [--agent ...]` | Reply to a hunk or the general discussion |
@@ -114,13 +114,17 @@ Use `--body-file -` to pipe multiline comments or replies over stdin. There is n
 
 ### Topic pub/sub and agent-side monitor
 
-Each proposal has a validated `topic` (defaults to its proposal ID; pass `--topic` to choose a stable name such as `as1-cr1`). When the reviewer publishes decisions or comments (`Submit`, `Send comment`, or inline thread submission), the Python core appends a JSON event to `.pair-review/topics/<topic>.jsonl`:
+Each proposal has an immutable session-scoped topic derived from its agent session ID and review ID: `<session>@<review>`. `--session` is required for isolation (if omitted at `propose`, a unique `session-...` ID is generated and returned); `--review-id` defaults to the proposal ID. Review IDs are unique within a session (`as1@cr1` cannot be created twice), while different sessions may use the same review ID (`as1@cr1` and `as2@cr1` are separate topics).
+
+When the reviewer publishes decisions or comments (`Submit`, `Send comment`, or inline thread submission), the Python core appends a JSON event to `.pair-review/topics/<topic>.jsonl` and a topic manifest `.pair-review/topics/<topic>.json` binds it to the session, review, and proposal:
 
 ```json
 {
   "version": 1,
   "id": "<event-uuid>",
-  "topic": "as1-cr1",
+  "topic": "as1@cr1",
+  "sessionId": "as1",
+  "reviewId": "cr1",
   "proposal": "<proposal-id>",
   "proposalRevision": 1,
   "revision": "<feedback-revision-hash>",
@@ -131,8 +135,10 @@ Each proposal has a validated `topic` (defaults to its proposal ID; pass `--topi
 
 Events contain metadata only, never raw comment text. Drafts, progress updates, and agent replies do not publish topic events.
 
-`pair-review subscribe <topic> --since <revision>`:
+`pair-review subscribe <topic> --session <session-id> --since <revision>`:
 
+- resolves the topic manifest and rejects the subscription if the topic does not belong to `--session`;
+- only delivers events whose `topic`, `sessionId`, `reviewId`, and `proposal` match the manifest;
 - returns immediately if the topic already has an event with a different `revision`;
 - otherwise waits by polling the local topic file (default every 0.2 seconds, no model calls), prints one event JSON line, and exits 0;
 - when `--since` is omitted, waits for an event published after the subscriber started.
@@ -141,7 +147,7 @@ Pair Review does not spawn or resume agent processes and ships no per-agent wake
 
 ## Data and boundaries
 
-The implementation uses the `.pair-review/proposals/*.dff`, `revisions/`, `state/`, `comments/`, `activity/`, `candidates/`, and `topics/` layout. A `.dff` file is JSON containing the latest complete original and proposed text, not a unified diff. `revisions/` archives every superseded candidate and its review state. Activity events are transient UI updates and do not change the agent feedback revision. `topics/` stores append-only feedback events keyed by validated topic names. Add `.pair-review/` to the target project's `.gitignore`.
+The implementation uses the `.pair-review/proposals/*.dff`, `revisions/`, `state/`, `comments/`, `activity/`, `candidates/`, and `topics/` layout. A `.dff` file is JSON containing the latest complete original and proposed text, not a unified diff. `revisions/` archives every superseded candidate and its review state. Activity events are transient UI updates and do not change the agent feedback revision. `topics/` stores per-session/per-review topic manifests and append-only feedback events. Add `.pair-review/` to the target project's `.gitignore`.
 
 The scope matches 0.4.0: UTF-8 text, one file per proposal, and a maximum file size of 1 MiB. Deletion or rename proposals, binary files, permission changes, and multi-file atomic transactions are not supported. Large, complex diffs may fall back to one hunk. This collaboration workflow cannot prevent other processes from writing files directly.
 
