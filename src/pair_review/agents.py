@@ -34,8 +34,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "aliases": ("qwen-code", "qwencode"),
         "sessionEnv": ("QWEN_CODE_SESSION_ID", "QWEN_SESSION_ID", "PAIR_REVIEW_SESSION_ID"),
         "detectEnv": ("QWEN_CODE_SESSION_ID", "QWEN_SESSION_ID"),
-        "command": ["qwen", "-p", "{prompt}", "--resume", "{session}", "--approval-mode", "auto"],
-        "fallback": ["qwen", "-p", "{prompt}", "--continue", "--approval-mode", "auto"],
+        "command": ["qwen", "-p", "{prompt}", "--resume", "{session}", "--approval-mode", "auto-edit", "--allowed-tools", "run_shell_command"],
+        "fallback": ["qwen", "-p", "{prompt}", "--continue", "--approval-mode", "auto-edit", "--allowed-tools", "run_shell_command"],
     },
 }
 
