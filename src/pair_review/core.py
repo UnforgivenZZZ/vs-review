@@ -154,7 +154,12 @@ def render(proposal: dict[str, Any], decisions: dict[str, str], include_pending:
     return "".join(result)
 
 
-def _publish_feedback(root: str | Path, proposal: dict[str, Any]) -> None:
+def _publish_feedback(
+    root: str | Path,
+    proposal: dict[str, Any],
+    decisions: list[dict[str, Any]] | None = None,
+    comments: list[dict[str, Any]] | None = None,
+) -> None:
     try:
         revision = feedback(root, proposal["id"])["revision"]
         topics.publish(
@@ -165,6 +170,8 @@ def _publish_feedback(root: str | Path, proposal: dict[str, Any]) -> None:
             proposal["id"],
             proposal_revision(proposal),
             revision,
+            decisions=decisions,
+            comments=comments,
         )
     except (OSError, ValueError):
         pass
@@ -317,21 +324,21 @@ def load(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "Invalid text",
     )
     _assert(isinstance(proposal["title"], str) and isinstance(proposal["agent"], str), "Invalid metadata")
-    has_identity = proposal.get("sessionId") is not None or proposal.get("reviewId") is not None
+    legacy = proposal.get("reviewId") is None
     session_id = proposal.get("sessionId")
     review_id = proposal.get("reviewId") or proposal["id"]
     session_id = topics.validate_session(session_id if session_id is not None else "legacy")
     review_id = topics.validate_review(review_id)
     topic = topics.topic_for(session_id, review_id)
-    _assert(proposal.get("topic", topic) == topic, "Invalid topic metadata")
-    if has_identity:
+    _assert(legacy or proposal.get("topic", topic) == topic, "Invalid topic metadata")
+    try:
         meta = topics.resolve(root, topic, session_id)
-        _assert(meta["reviewId"] == review_id and meta["proposal"] == proposal_id, "Topic metadata does not match proposal")
-    else:
-        try:
-            topics.resolve(root, topic, session_id)
-        except ValueError:
-            topics.register(root, topic, session_id, review_id, proposal_id)
+    except ValueError:
+        if legacy and not topics.meta_path(root, topic).exists():
+            meta = topics.register(root, topic, session_id, review_id, proposal_id)
+        else:
+            raise
+    _assert(meta["reviewId"] == review_id and meta["proposal"] == proposal_id, "Topic metadata does not match proposal")
     proposal["sessionId"] = session_id
     proposal["reviewId"] = review_id
     proposal["topic"] = topic
@@ -466,7 +473,7 @@ def comment(root: str | Path, proposal_id: str, hunk: str, body: str, author: st
     return item
 
 
-def feedback(root: str | Path, proposal_id: str) -> dict[str, Any]:
+def feedback(root: str | Path, proposal_id: str, since: str | None = None) -> dict[str, Any]:
     proposal = load(root, proposal_id)
     current_state = state(root, proposal)
     directory = safe(root, f".pair-review/comments/{proposal_id}", True)
@@ -479,6 +486,8 @@ def feedback(root: str | Path, proposal_id: str) -> dict[str, Any]:
     for item in comments:
         item.setdefault("proposalRevision", 1)
     comments.sort(key=lambda item: (item["at"], item["id"]))
+    hunks = [{"id": hunk["id"], "status": current_state["decisions"].get(hunk["id"], "pending")} for hunk in proposal["hunks"]]
+    complete = all(hunk["id"] in current_state["decisions"] for hunk in proposal["hunks"])
     result = {
         "id": proposal_id,
         "sessionId": proposal["sessionId"],
@@ -486,14 +495,32 @@ def feedback(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "topic": proposal["topic"],
         "path": proposal["path"],
         "proposalRevision": proposal_revision(proposal),
-        "hunks": [{"id": hunk["id"], "status": current_state["decisions"].get(hunk["id"], "pending")} for hunk in proposal["hunks"]],
+        "hunks": hunks,
         "comments": comments,
-        "complete": all(hunk["id"] in current_state["decisions"] for hunk in proposal["hunks"]),
+        "complete": complete,
     }
+    revision = hashlib.sha256(_json_bytes(result)).hexdigest()
+    if since is not None:
+        events = topics.events_after(root, proposal["topic"], since)
+        changes = topics.aggregate(events)
+        return {
+            "id": proposal_id,
+            "sessionId": proposal["sessionId"],
+            "reviewId": proposal["reviewId"],
+            "topic": proposal["topic"],
+            "path": proposal["path"],
+            "proposalRevision": proposal_revision(proposal),
+            "topicCursor": topics.cursor(root, proposal["topic"]),
+            "revision": revision,
+            "since": since,
+            "decisions": changes["decisions"],
+            "comments": changes["comments"],
+            "complete": complete,
+        }
     return {
         **result,
         "topicCursor": topics.cursor(root, proposal["topic"]),
-        "revision": hashlib.sha256(_json_bytes(result)).hexdigest(),
+        "revision": revision,
     }
 
 
@@ -551,6 +578,8 @@ def submit_review(root: str | Path, proposal_id: str, scope: str = "all") -> dic
     _assert(bool(keys) or bool(inline_keys), "No draft changes to submit")
     next_state = copy.deepcopy(current_state)
     next_state.setdefault("publishedComments", [])
+    previous_decisions = dict(current_state.get("decisions", {}))
+    previous_comments = len(next_state["publishedComments"])
     for hunk in keys:
         item = next_state["drafts"][hunk]
         if "decision" in item:
@@ -579,7 +608,13 @@ def submit_review(root: str | Path, proposal_id: str, scope: str = "all") -> dic
         else:
             atomic(target, after)
     json_write(state_path(root, proposal_id), next_state)
-    _publish_feedback(root, proposal)
+    changed_decisions = [
+        {"hunk": hunk["id"], "status": next_state["decisions"].get(hunk["id"], "pending")}
+        for hunk in proposal["hunks"]
+        if next_state["decisions"].get(hunk["id"]) != previous_decisions.get(hunk["id"])
+    ]
+    new_comments = next_state["publishedComments"][previous_comments:]
+    _publish_feedback(root, proposal, changed_decisions, new_comments)
     return next_state
 
 
@@ -595,7 +630,7 @@ def send_draft_comment(root: str | Path, proposal_id: str, hunk: str) -> dict[st
     else:
         current_state.get("drafts", {}).pop(hunk, None)
     json_write(state_path(root, proposal_id), current_state)
-    _publish_feedback(root, proposal)
+    _publish_feedback(root, proposal, [], [published])
     return published
 
 

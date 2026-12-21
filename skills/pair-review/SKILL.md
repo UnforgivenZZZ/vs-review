@@ -37,10 +37,10 @@ A candidate's existence is not authorization. Keep source files unchanged until 
 After `propose`, `revise`, `reply`, or `reply-thread`, start a **background task** using your harness's background execution facility that notifies/wakes this session when the task completes. The monitor command is:
 
 ```bash
-pair-review subscribe <topic> --session <sessionId> --after <topicCursor>
+pair-review subscribe <topic> --session <sessionId> --after <topicCursor> --settle 15
 ```
 
-Use the latest `sessionId`, `topic`, and `topicCursor` returned by `propose`, `revise`, or `feedback`. The topic is bound to that session and review; subscribing with a different `--session` is rejected. The command blocks locally without calling any model. When a newer published feedback event arrives on the topic (an event with an ID different from `topicCursor`), it prints one JSON event (containing `sessionId`, `reviewId`, `topic`, `proposal`, `proposalRevision`, `revision`, `id`) and exits. Your harness's completion notification then wakes this session. If `topicCursor` is not available, omit `--after` to wait for the next event published after subscribing.
+Use the latest `sessionId`, `topic`, and `topicCursor` returned by `propose`, `revise`, or `feedback`. The topic is bound to that session and review; subscribing with a different `--session` is rejected. The command blocks locally without calling any model. `--settle 15` waits for 15 quiet seconds after the first new event, batching a burst of reviewer comments into one wake-up. On exit it prints JSON containing the event metadata, the new `decisions` and published `comments` (including location fields such as `hunk`, `threadId`, `side`, `startLine`, `endLine`, and `quotedCode`), and the new `topicCursor`. Read the new items directly from this output; do not call a separate full `feedback` command. If `topicCursor` is not available, omit `--after` to wait for the next event published after subscribing.
 
 - Do not run `pair-review subscribe` as a foreground blocking call.
 - Do not use plain shell `&` or `nohup` if your harness will not wake this session when that process exits.
@@ -51,21 +51,22 @@ Use the latest `sessionId`, `topic`, and `topicCursor` returned by `propose`, `r
 
 When a background monitor completion arrives:
 
-1. Read the event's proposal ID and call:
+1. Use the `decisions` and `comments` printed by `subscribe` as the new review items; they are already incremental for this wake-up. If you need to re-read them, use:
    ```bash
-   pair-review feedback <proposal_id>
+   pair-review feedback <proposal_id> --since <previousCursor>
    ```
-   Act only on submitted decisions and published comments returned by `feedback`. Accept/Reject drafts, `inlineDrafts`, and `state` are private to the reviewer; do not read, modify, or act on them.
+   rather than full-history `feedback`. Act only on submitted decisions and published comments. Accept/Reject drafts, `inlineDrafts`, and `state` are private to the reviewer; do not read, modify, or act on them.
 2. Answer comments first:
-   - Inline threads: `pair-review reply-thread <proposal_id> --thread-id <threadId> --body-file -` (pipe the body on stdin). Match `threadId` and preserve `side`, `startLine`, `endLine`, and `quotedCode` when understanding the location.
+   - Inline threads: `pair-review reply-thread <proposal_id> --thread-id <threadId> --body-file -` (pipe the body on stdin). Use the location fields (`hunk`, `threadId`, `side`, `startLine`, `endLine`, `quotedCode`) from the new comment.
    - Hunk/general discussion: `pair-review reply <proposal_id> --hunk <hunk> --body-file -`.
 3. If changes are requested, reread the current source, write a complete candidate, and run:
    ```bash
    pair-review revise <proposal_id> --candidate <candidate_path>
    ```
    Session ID, review ID, and topic are immutable for this proposal and discussion history is preserved. Reserve `propose` for an independent review/change.
-4. Arm a fresh background monitor with the new `topicCursor` returned by `revise` or `feedback`, then end your turn again.
-5. The user may submit one hunk at a time and may withdraw previously submitted decisions. Reread `feedback` and the current source file again before continuing any change.
+4. When no revision is needed, issue `reply`/`reply-thread` and the next background `subscribe` in the same assistant turn as parallel tool calls, and use the `topicCursor` from the wake-up output. If revising, use the `topicCursor` from `revise` for the next monitor. Then end your turn again.
+5. The user may submit one hunk at a time and may withdraw previously submitted decisions. Use incremental `feedback --since <cursor>` and reread the current source file before continuing any change.
+6. For long-running reviews, prefer a dedicated, short agent session: every model call re-reads the session context, so context size multiplies the cost of each wake-up.
 
 While preparing a response, publish a short user-facing reasoning/work summary for the same hunk or thread:
 ```bash

@@ -64,11 +64,13 @@ def _parser() -> argparse.ArgumentParser:
 
     feedback = subcommands.add_parser("feedback", help="Read submitted decisions and published comments")
     feedback.add_argument("proposal_id")
+    feedback.add_argument("--since", help="Only return decisions and comments from topic events after this topicCursor")
 
     subscribe = subcommands.add_parser("subscribe", help="Wait for the next published feedback event on a topic")
     subscribe.add_argument("topic")
     subscribe.add_argument("--session", required=True, help="Agent session ID that owns the topic")
     subscribe.add_argument("--after", help="Last observed topicCursor; returns immediately if a newer event exists")
+    subscribe.add_argument("--settle", type=float, default=0.0, help="After the first event, wait this many quiet seconds for more events")
     subscribe.add_argument("--poll", type=float, default=0.2, help="Local filesystem poll interval in seconds")
     subscribe.add_argument("--timeout", type=float, help="Optional timeout in seconds (default: wait forever)")
 
@@ -124,7 +126,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             raise ValueError("Candidate file missing")
         return core.revise(workspace, arguments.proposal_id, after, arguments.title, agent)
     if command == "feedback":
-        return core.feedback(workspace, arguments.proposal_id)
+        return core.feedback(workspace, arguments.proposal_id, arguments.since)
     if command == "subscribe":
         return topics.subscribe(
             workspace,
@@ -133,6 +135,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             arguments.after,
             arguments.poll,
             arguments.timeout,
+            arguments.settle,
         )
     if command == "progress":
         return core.progress(
