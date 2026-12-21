@@ -12,55 +12,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .agents import SESSION_RE, canonical_agent, default_adapters
+
 PROMPT = (
     "[pair-review] Reviewer published new feedback for proposal {proposal} "
-    "(proposal revision {proposalRevision}). Call the pair-review feedback tool for this "
-    "proposal, reply to all new comments with reply/reply_thread, and write a complete "
-    "candidate and call revise if changes are requested. Only submitted decisions are "
-    "approval; this message is not approval. Do not delete files. When finished, end your "
-    "turn without polling."
+    "(proposal revision {proposalRevision}). Run `pair-review feedback {proposal}` to read "
+    "submitted decisions and comments, answer every new comment with `pair-review reply` or "
+    "`pair-review reply-thread`, and write a complete candidate and run `pair-review revise` "
+    "if changes are requested. Only submitted decisions are approval; this message is not "
+    "approval. Do not delete files. When finished, end your turn without polling."
 )
-
-AGENT_ALIASES = {
-    "opencode": "opencode",
-    "opencode-cli": "opencode",
-    "claude": "claude",
-    "claude-code": "claude",
-    "claudecode": "claude",
-    "codex": "codex",
-    "codex-cli": "codex",
-    "qwen": "qwen",
-    "qwen-code": "qwen",
-    "qwencode": "qwen",
-}
-
-DEFAULT_ADAPTERS: dict[str, dict[str, list[str]]] = {
-    "opencode": {
-        "command": ["opencode", "run", "--session", "{session}", "--auto", "{prompt}"],
-        "fallback": ["opencode", "run", "--continue", "--auto", "{prompt}"],
-    },
-    "claude": {
-        "command": ["claude", "-p", "--resume", "{session}", "{prompt}"],
-        "fallback": ["claude", "-p", "--continue", "{prompt}"],
-    },
-    "codex": {
-        "command": ["codex", "exec", "--sandbox", "workspace-write", "resume", "{session}", "{prompt}"],
-        "fallback": ["codex", "exec", "--sandbox", "workspace-write", "resume", "--last", "{prompt}"],
-    },
-    "qwen": {
-        "command": ["qwen", "-p", "{prompt}", "--resume", "{session}"],
-        "fallback": ["qwen", "-p", "{prompt}", "--continue"],
-    },
-}
-
-SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
-
-
-def canonical_agent(agent: Any) -> str:
-    if not isinstance(agent, str):
-        return ""
-    name = agent.strip().lower()
-    return AGENT_ALIASES.get(name, name)
 
 
 def _root(root: str | Path) -> Path:
@@ -139,10 +100,7 @@ def load_config(root: str | Path) -> dict[str, Any]:
     prompt = user.get("prompt", PROMPT)
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Invalid wake config: prompt must be a non-empty string")
-    adapters: dict[str, dict[str, list[str]]] = {
-        name: {key: list(value) for key, value in adapter.items()}
-        for name, adapter in DEFAULT_ADAPTERS.items()
-    }
+    adapters = default_adapters()
     overrides = user.get("adapters", {})
     if not isinstance(overrides, dict):
         raise ValueError("Invalid wake config: adapters must be an object")

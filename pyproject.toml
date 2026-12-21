@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = [
-  "mcp>=1.12,<2",
   "Pygments>=2.19,<3",
 ]
 
@@ -20,7 +19,7 @@ dev = [
 ]
 
 [project.scripts]
-pair-review-mcp = "pair_review.mcp_server:main"
+pair-review = "pair_review.cli:main"
 pair-review-bridge = "pair_review.bridge:main"
 
 [tool.hatch.build.targets.wheel]

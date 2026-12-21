@@ -12,9 +12,10 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from .agents import SESSION_RE
+
 LIMIT = 1024 * 1024
 UUID_RE = re.compile(r"^[a-f0-9-]{36}$")
-SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 
 
 def _assert(condition: bool, message: str) -> None:

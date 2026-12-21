@@ -1,7 +1,7 @@
 {
   "name": "pair-review-mcp",
-  "displayName": "Pair Review MCP",
-  "description": "Review terminal agent proposals through a Python MCP engine.",
+  "displayName": "Pair Review",
+  "description": "Review terminal agent proposals through a local Python review engine.",
   "version": "0.4.0",
   "publisher": "local-pair-review",
   "license": "MIT",
