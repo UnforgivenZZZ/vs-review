@@ -14,6 +14,7 @@ function activate(context){
   }
   return bridges.get(root);
  };
+ if(vscode.workspace.isTrusted)for(const folder of vscode.workspace.workspaceFolders||[])bridgeFor(folder.uri.fsPath).start();
  context.subscriptions.push(output,{dispose(){for(const bridge of bridges.values())bridge.dispose();bridges.clear()}});
  const changed=new vscode.EventEmitter(),inlineChanged=new vscode.EventEmitter(),inlineSubmitted=new vscode.EventEmitter();
  context.subscriptions.push(changed,inlineChanged,inlineSubmitted);
