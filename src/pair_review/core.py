@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from .agents import SESSION_RE
+from . import topics
 
 LIMIT = 1024 * 1024
 UUID_RE = re.compile(r"^[a-f0-9-]{36}$")
@@ -154,17 +154,10 @@ def render(proposal: dict[str, Any], decisions: dict[str, str], include_pending:
     return "".join(result)
 
 
-def validate_session(session: Any) -> str | None:
-    if session is None:
-        return None
-    _assert(isinstance(session, str) and bool(SESSION_RE.fullmatch(session)), "Invalid session ID")
-    return session
-
-
-def _enqueue_wake(root: str | Path, proposal: dict[str, Any]) -> None:
+def _publish_feedback(root: str | Path, proposal: dict[str, Any]) -> None:
     try:
-        from . import wake
-        wake.enqueue(root, proposal)
+        revision = feedback(root, proposal["id"])["revision"]
+        topics.publish(root, proposal["topic"], proposal["id"], proposal_revision(proposal), revision)
     except (OSError, ValueError):
         pass
 
@@ -175,20 +168,21 @@ def submit(
     after: str,
     title: str = "Agent proposal",
     agent: str = "terminal-agent",
-    session: str | None = None,
+    topic: str | None = None,
 ) -> dict[str, Any]:
     before = read_text(safe(root, target))
     _assert(isinstance(after, str) and len(after.encode("utf-8")) <= LIMIT and "\0" not in after, "Expected UTF-8 text up to 1 MiB")
-    session = validate_session(session)
     hunks = diff(before, after)
     _assert(bool(hunks), "No changes to propose")
+    identifier = str(uuid.uuid4())
+    topic = topics.validate_topic(topic) if topic is not None else identifier
     proposal = {
         "version": 1,
-        "id": str(uuid.uuid4()),
+        "id": identifier,
+        "topic": topic,
         "path": target,
         "title": title,
         "agent": agent,
-        "sessionId": session,
         "createdAt": _now(),
         "proposalRevision": 1,
         "before": before,
@@ -197,7 +191,13 @@ def submit(
     }
     file = safe(root, f".pair-review/proposals/{proposal['id']}.dff", True)
     json_write(file, proposal)
-    return {"id": proposal["id"], "file": str(file), "hunks": [hunk["id"] for hunk in hunks]}
+    return {
+        "id": proposal["id"],
+        "file": str(file),
+        "hunks": [hunk["id"] for hunk in hunks],
+        "topic": topic,
+        "revision": feedback(root, identifier)["revision"],
+    }
 
 
 def state_path(root: str | Path, proposal_id: str) -> Path:
@@ -235,12 +235,15 @@ def revise(
     after: str,
     title: str | None = None,
     agent: str | None = None,
-    session: str | None = None,
+    topic: str | None = None,
 ) -> dict[str, Any]:
     proposal = load(root, proposal_id)
     current_state = state(root, proposal)
     _assert(isinstance(after, str) and len(after.encode("utf-8")) <= LIMIT and "\0" not in after, "Expected UTF-8 text up to 1 MiB")
-    session = validate_session(session)
+    if topic is not None:
+        topic = topics.validate_topic(topic)
+    else:
+        topic = proposal["topic"]
     before = read_text(safe(root, proposal["path"]))
     hunks = diff(before, after)
     _assert(bool(hunks), "No changes to propose")
@@ -251,7 +254,7 @@ def revise(
         **proposal,
         "title": title or proposal["title"],
         "agent": agent or proposal["agent"],
-        "sessionId": session if session is not None else proposal.get("sessionId"),
+        "topic": topic,
         "proposalRevision": previous_revision + 1,
         "revisedAt": _now(),
         "before": before,
@@ -267,6 +270,8 @@ def revise(
         "file": str(safe(root, f".pair-review/proposals/{proposal_id}.dff", True)),
         "hunks": [hunk["id"] for hunk in hunks],
         "proposalRevision": previous_revision + 1,
+        "topic": topic,
+        "revision": feedback(root, proposal_id)["revision"],
         "refreshed": True,
     }
 
@@ -290,7 +295,7 @@ def load(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "Invalid text",
     )
     _assert(isinstance(proposal["title"], str) and isinstance(proposal["agent"], str), "Invalid metadata")
-    proposal["sessionId"] = validate_session(proposal.get("sessionId"))
+    proposal["topic"] = topics.validate_topic(proposal.get("topic") or proposal["id"])
     proposal["proposalRevision"] = proposal_revision(proposal)
     safe(root, proposal["path"])
     proposal["hunks"] = diff(proposal["before"], proposal["after"])
@@ -437,6 +442,7 @@ def feedback(root: str | Path, proposal_id: str) -> dict[str, Any]:
     comments.sort(key=lambda item: (item["at"], item["id"]))
     result = {
         "id": proposal_id,
+        "topic": proposal["topic"],
         "path": proposal["path"],
         "proposalRevision": proposal_revision(proposal),
         "hunks": [{"id": hunk["id"], "status": current_state["decisions"].get(hunk["id"], "pending")} for hunk in proposal["hunks"]],
@@ -528,7 +534,7 @@ def submit_review(root: str | Path, proposal_id: str, scope: str = "all") -> dic
         else:
             atomic(target, after)
     json_write(state_path(root, proposal_id), next_state)
-    _enqueue_wake(root, proposal)
+    _publish_feedback(root, proposal)
     return next_state
 
 
@@ -544,7 +550,7 @@ def send_draft_comment(root: str | Path, proposal_id: str, hunk: str) -> dict[st
     else:
         current_state.get("drafts", {}).pop(hunk, None)
     json_write(state_path(root, proposal_id), current_state)
-    _enqueue_wake(root, proposal)
+    _publish_feedback(root, proposal)
     return published
 
 
