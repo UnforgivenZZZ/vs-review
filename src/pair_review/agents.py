@@ -20,8 +20,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "aliases": ("claude-code", "claudecode"),
         "sessionEnv": ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PAIR_REVIEW_SESSION_ID"),
         "detectEnv": ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE"),
-        "command": ["claude", "-p", "--resume", "{session}", "{prompt}"],
-        "fallback": ["claude", "-p", "--continue", "{prompt}"],
+        "command": ["claude", "-p", "--permission-mode", "auto", "--resume", "{session}", "{prompt}"],
+        "fallback": ["claude", "-p", "--permission-mode", "auto", "--continue", "{prompt}"],
     },
     "codex": {
         "aliases": ("codex-cli",),
@@ -34,8 +34,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "aliases": ("qwen-code", "qwencode"),
         "sessionEnv": ("QWEN_CODE_SESSION_ID", "QWEN_SESSION_ID", "PAIR_REVIEW_SESSION_ID"),
         "detectEnv": ("QWEN_CODE_SESSION_ID", "QWEN_SESSION_ID"),
-        "command": ["qwen", "-p", "{prompt}", "--resume", "{session}"],
-        "fallback": ["qwen", "-p", "{prompt}", "--continue"],
+        "command": ["qwen", "-p", "{prompt}", "--resume", "{session}", "--approval-mode", "auto"],
+        "fallback": ["qwen", "-p", "{prompt}", "--continue", "--approval-mode", "auto"],
     },
 }
 
