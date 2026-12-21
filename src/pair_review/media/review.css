@@ -17,6 +17,10 @@ body {
   --agent-accent: #c586c0;
   --agent-bg: rgba(197, 134, 192, 0.09);
   --thinking-accent: #dcdcaa;
+  --approve-bg: var(--vscode-diffEditor-insertedLineBackground, rgba(46, 160, 67, 0.18));
+  --reject-bg: var(--vscode-diffEditor-removedLineBackground, rgba(248, 81, 73, 0.18));
+  --approve-border: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+  --reject-border: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
 }
 body.vscode-light,
 body.vscode-high-contrast-light {
@@ -48,6 +52,8 @@ button {
 }
 button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
 button[aria-pressed="true"] { border: 2px solid var(--vscode-focusBorder); font-weight: bold; }
+button[data-action="approve"][aria-pressed="true"] { border-color: var(--approve-border); background: var(--approve-bg); }
+button[data-action="reject"][aria-pressed="true"] { border-color: var(--reject-border); background: var(--reject-bg); }
 button:disabled { opacity: 0.5; cursor: default; }
 textarea,
 input {
@@ -94,6 +100,23 @@ input { margin-left: 12px; width: 210px; }
   border-radius: 8px;
   margin: 16px 0;
   overflow: hidden;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.change-card.decision-accepted {
+  background: var(--approve-bg);
+  border-color: var(--approve-border);
+}
+.change-card.decision-rejected {
+  background: var(--reject-bg);
+  border-color: var(--reject-border);
+}
+.change-card.decision-accepted .change-header {
+  background: var(--vscode-diffEditor-insertedTextBackground, var(--approve-bg));
+  border-bottom-color: var(--approve-border);
+}
+.change-card.decision-rejected .change-header {
+  background: var(--vscode-diffEditor-removedTextBackground, var(--reject-bg));
+  border-bottom-color: var(--reject-border);
 }
 .change-header {
   display: flex;

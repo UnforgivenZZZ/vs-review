@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pair_review import core, wake
+from pair_review import core, topics
 from pair_review.bridge import ReviewBridge
 
 
@@ -25,23 +25,23 @@ def test_bridge_uses_same_python_review_engine(workspace: Path):
     assert snapshot == {"text": "ONE\ntwo\nthree\nfour\n", "language": "text", "path": "a.txt"}
 
 
-def test_bridge_publishes_wake_event_for_submit_and_send_comment(workspace: Path):
-    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="ses_bridge")
+def test_bridge_publishes_topic_event_for_submit_and_send_comment(workspace: Path):
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as1", review_id="bridge")
     bridge = ReviewBridge(workspace)
     bridge.handle("draft", {"id": proposal["id"], "hunk": "h1", "value": {"decision": "accepted", "body": "review"}})
     bridge.handle("submitReview", {"id": proposal["id"], "scope": "h1"})
-    events = [json.loads(file.read_text(encoding="utf-8")) for file in wake.outbox_dir(workspace).glob("*.json")]
-    assert len(events) == 1
-    assert events[0]["proposal"] == proposal["id"]
-    assert events[0]["sessionId"] == "ses_bridge"
-    calls = []
-    wake.dispatch_once(workspace, spawn=lambda argv, cwd, item: calls.append(argv) or object())
-    assert calls[0][:5] == ["opencode", "run", "--session", "ses_bridge", "--auto"]
+    first = topics.latest(workspace, "as1@bridge")
+    assert first is not None
+    assert first["proposal"] == proposal["id"]
+    assert first["sessionId"] == "as1"
+    assert first["reviewId"] == "bridge"
+    assert first["revision"] == core.feedback(workspace, proposal["id"])["revision"]
     bridge.handle("draft", {"id": proposal["id"], "hunk": "general", "value": {"body": "question"}})
     bridge.handle("sendComment", {"id": proposal["id"], "hunk": "general", "value": {"body": "question"}})
-    events = [json.loads(file.read_text(encoding="utf-8")) for file in wake.outbox_dir(workspace).glob("*.json")]
-    assert len(events) == 1
-    assert events[0]["reason"] == "published"
+    second = topics.latest(workspace, "as1@bridge")
+    assert second is not None
+    assert second["id"] != first["id"]
+    assert second["revision"] != first["revision"]
 
 
 def test_json_lines_bridge_process(workspace: Path):

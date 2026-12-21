@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from pair_review import topics
+
+
+class BridgeProcess:
+    def __init__(self, workspace: Path):
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "pair_review.bridge", "--workspace", str(workspace)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.next_id = 1
+
+    def request(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        request_id = self.next_id
+        self.next_id += 1
+        self.process.stdin.write(json.dumps({"id": request_id, "method": method, "params": params or {}}) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise AssertionError("bridge process exited: " + self.process.stderr.read())
+        response = json.loads(line)
+        assert response["id"] == request_id
+        if "error" in response:
+            raise AssertionError(response["error"]["message"])
+        return response["result"]
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+
+
+def cli(workspace: Path, *arguments: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "pair_review.cli", "--workspace", str(workspace), *arguments],
+        cwd=workspace,
+        input=input_text,
+        text=True,
+        capture_output=True,
+    )
+
+
+def start_subscribe(workspace: Path, topic: str, session: str, after: str | None) -> subprocess.Popen[str]:
+    command = [
+        sys.executable,
+        "-m",
+        "pair_review.cli",
+        "--workspace",
+        str(workspace),
+        "subscribe",
+        topic,
+        "--session",
+        session,
+        "--poll",
+        "0.05",
+    ]
+    if after is not None:
+        command.extend(["--after", after])
+    process = subprocess.Popen(
+        command,
+        cwd=workspace,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    time.sleep(0.15)
+    return process
+
+
+def finish_subscribe(process: subprocess.Popen[str], timeout: float = 10) -> dict[str, Any]:
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        assert process.returncode == 0, stderr
+        return json.loads(stdout)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_cli_bridge_topic_monitor_integration(workspace: Path):
+    candidate = workspace / ".pair-review" / "candidates" / "a.txt"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text("ONE\ntwo\nthree\nfour\n", encoding="utf-8")
+    proposed = cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--title",
+        "Integration review",
+        "--agent",
+        "opencode",
+        "--session",
+        "as1",
+        "--review-id",
+        "cr1",
+    )
+    assert proposed.returncode == 0, proposed.stderr
+    proposal = json.loads(proposed.stdout)
+    assert proposal["topic"] == "as1@cr1"
+    assert proposal["sessionId"] == "as1"
+
+    bridge = BridgeProcess(workspace)
+    monitor = None
+    try:
+        monitor = start_subscribe(workspace, "as1@cr1", "as1", proposal["topicCursor"])
+        assert monitor.poll() is None, "monitor exited before feedback was published"
+        bridge.request("draft", {"id": proposal["id"], "hunk": "h1", "value": {"decision": "accepted", "body": "Run the flow"}})
+        assert (workspace / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\nfour\n"
+        bridge.request("submitReview", {"id": proposal["id"], "scope": "h1"})
+        assert (workspace / "a.txt").read_text(encoding="utf-8") == "ONE\ntwo\nthree\nfour\n"
+        event = finish_subscribe(monitor)
+        assert event["topic"] == "as1@cr1"
+        assert event["sessionId"] == "as1"
+        assert event["reviewId"] == "cr1"
+        assert event["proposal"] == proposal["id"]
+        assert "Run the flow" not in json.dumps(event)
+
+        feedback = cli(workspace, "feedback", proposal["id"])
+        assert feedback.returncode == 0, feedback.stderr
+        state = json.loads(feedback.stdout)
+        assert state["hunks"][0]["status"] == "accepted"
+        assert state["comments"][0]["body"] == "Run the flow"
+        assert state["revision"] == event["revision"]
+
+        progress = cli(
+            workspace,
+            "progress",
+            proposal["id"],
+            "--hunk",
+            "h1",
+            "--summary",
+            "Reviewing the accepted hunk",
+            "--agent",
+            "opencode",
+        )
+        assert progress.returncode == 0
+        reply = cli(
+            workspace,
+            "reply",
+            proposal["id"],
+            "--hunk",
+            "h1",
+            "--body-file",
+            "-",
+            "--agent",
+            "opencode",
+            input_text="Shell integration reply\n",
+        )
+        assert reply.returncode == 0, reply.stderr
+        state = json.loads(cli(workspace, "feedback", proposal["id"]).stdout)
+        assert state["comments"][-1]["body"] == "Shell integration reply\n"
+
+        # Revise via CLI, then arm a fresh monitor on the same session-scoped topic.
+        candidate.write_text("REVISED\ntwo\nthree\nfour\n", encoding="utf-8")
+        revised = cli(workspace, "revise", proposal["id"], "--candidate", ".pair-review/candidates/a.txt")
+        assert revised.returncode == 0, revised.stderr
+        revised_result = json.loads(revised.stdout)
+        assert revised_result["topic"] == "as1@cr1"
+        assert revised_result["proposalRevision"] == 2
+        assert revised_result["topicCursor"] == event["id"]
+        monitor = start_subscribe(workspace, "as1@cr1", "as1", revised_result["topicCursor"])
+        assert monitor.poll() is None, "stale feedback event was replayed after revise"
+        bridge.request("draft", {"id": proposal["id"], "hunk": "h1", "value": {"decision": "accepted", "body": "Second round"}})
+        bridge.request("submitReview", {"id": proposal["id"], "scope": "all"})
+        second = finish_subscribe(monitor)
+        assert second["proposalRevision"] == 2
+        assert second["revision"] != revised_result["revision"]
+        assert (workspace / "a.txt").read_text(encoding="utf-8") == "REVISED\ntwo\nthree\nfour\n"
+        final = json.loads(cli(workspace, "feedback", proposal["id"]).stdout)
+        assert [comment["body"] for comment in final["comments"][-1:]] == ["Second round"]
+    finally:
+        if monitor is not None and monitor.poll() is None:
+            monitor.kill()
+            monitor.wait(timeout=5)
+        bridge.close()
+
+
+def test_two_sessions_never_receive_each_others_feedback(workspace: Path):
+    candidate = workspace / ".pair-review" / "candidates" / "a.txt"
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.write_text("NEW\n", encoding="utf-8")
+    first = cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--session",
+        "as1",
+        "--review-id",
+        "cr1",
+    )
+    assert first.returncode == 0, first.stderr
+    first_result = json.loads(first.stdout)
+    second = cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--session",
+        "as2",
+        "--review-id",
+        "cr1",
+    )
+    assert second.returncode == 0, second.stderr
+    second_result = json.loads(second.stdout)
+    assert first_result["topic"] == "as1@cr1"
+    assert second_result["topic"] == "as2@cr1"
+
+    bridge = BridgeProcess(workspace)
+    wrong_monitor = start_subscribe(workspace, "as2@cr1", "as2", second_result["topicCursor"])
+    try:
+        bridge.request("draft", {"id": first_result["id"], "hunk": "general", "value": {"body": "only as1"}})
+        bridge.request("submitReview", {"id": first_result["id"], "scope": "general"})
+        time.sleep(0.3)
+        assert wrong_monitor.poll() is None
+        assert topics.latest(workspace, "as1@cr1")["sessionId"] == "as1"
+        assert topics.latest(workspace, "as2@cr1") is None
+
+        bridge.request("draft", {"id": second_result["id"], "hunk": "general", "value": {"body": "only as2"}})
+        bridge.request("submitReview", {"id": second_result["id"], "scope": "general"})
+        event = finish_subscribe(wrong_monitor)
+        assert event["sessionId"] == "as2"
+        assert event["proposal"] == second_result["id"]
+    finally:
+        if wrong_monitor.poll() is None:
+            wrong_monitor.kill()
+            wrong_monitor.wait(timeout=5)
+        bridge.close()

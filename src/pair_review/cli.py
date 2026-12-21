@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
-from . import agents, core
+from . import core, topics
 
 
 def _candidate(workspace: Path, candidate: str) -> Path:
@@ -18,6 +19,14 @@ def _candidate(workspace: Path, candidate: str) -> Path:
     except ValueError:
         raise ValueError("Candidate must be inside the workspace") from None
     return resolved
+
+
+def _agent(arguments: argparse.Namespace) -> str:
+    value = getattr(arguments, "agent", None)
+    if value and value.strip():
+        return value.strip().lower()
+    configured = os.environ.get("PAIR_REVIEW_AGENT", "").strip()
+    return configured.lower() if configured else "agent"
 
 
 def _body(arguments: argparse.Namespace) -> str:
@@ -43,18 +52,25 @@ def _parser() -> argparse.ArgumentParser:
     propose.add_argument("--target", required=True, help="Project-relative target source path")
     propose.add_argument("--candidate", required=True, help="Complete candidate file inside the workspace")
     propose.add_argument("--title", default="Agent proposal")
-    propose.add_argument("--agent", help="Agent name (defaults to auto-detection)")
-    propose.add_argument("--session", help="Agent session/thread ID for CLI wake")
+    propose.add_argument("--agent", help="Agent name stored on the proposal")
+    propose.add_argument("--session", help="Agent session ID; topic is scoped to this session (generated if omitted)")
+    propose.add_argument("--review-id", help="Review ID unique within the session (defaults to proposal ID)")
 
     revise = subcommands.add_parser("revise", help="Refresh a proposal in place while preserving discussion history")
     revise.add_argument("proposal_id")
     revise.add_argument("--candidate", required=True, help="Complete candidate file inside the workspace")
     revise.add_argument("--title")
     revise.add_argument("--agent")
-    revise.add_argument("--session")
 
     feedback = subcommands.add_parser("feedback", help="Read submitted decisions and published comments")
     feedback.add_argument("proposal_id")
+
+    subscribe = subcommands.add_parser("subscribe", help="Wait for the next published feedback event on a topic")
+    subscribe.add_argument("topic")
+    subscribe.add_argument("--session", required=True, help="Agent session ID that owns the topic")
+    subscribe.add_argument("--after", help="Last observed topicCursor; returns immediately if a newer event exists")
+    subscribe.add_argument("--poll", type=float, default=0.2, help="Local filesystem poll interval in seconds")
+    subscribe.add_argument("--timeout", type=float, help="Optional timeout in seconds (default: wait forever)")
 
     progress = subcommands.add_parser("progress", help="Publish a short live reasoning/work summary")
     progress.add_argument("proposal_id")
@@ -87,25 +103,37 @@ def _parser() -> argparse.ArgumentParser:
 def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
     command = arguments.command
     if command == "propose":
-        agent = agents.resolve_agent(arguments.agent)
-        session = agents.resolve_session(agent, arguments.session)
         candidate = _candidate(workspace, arguments.candidate)
         after = core.read_text(candidate)
         if after is None:
             raise ValueError("Candidate file missing")
-        return core.submit(workspace, arguments.target, after, arguments.title, agent, session)
+        return core.submit(
+            workspace,
+            arguments.target,
+            after,
+            arguments.title,
+            _agent(arguments),
+            arguments.session,
+            arguments.review_id,
+        )
     if command == "revise":
-        agent = agents.resolve_agent(arguments.agent) if arguments.agent else None
-        session = arguments.session
-        if session is None and agent is not None:
-            session = agents.resolve_session(agent, None)
+        agent = _agent(arguments) if arguments.agent else None
         candidate = _candidate(workspace, arguments.candidate)
         after = core.read_text(candidate)
         if after is None:
             raise ValueError("Candidate file missing")
-        return core.revise(workspace, arguments.proposal_id, after, arguments.title, agent, session)
+        return core.revise(workspace, arguments.proposal_id, after, arguments.title, agent)
     if command == "feedback":
         return core.feedback(workspace, arguments.proposal_id)
+    if command == "subscribe":
+        return topics.subscribe(
+            workspace,
+            arguments.topic,
+            arguments.session,
+            arguments.after,
+            arguments.poll,
+            arguments.timeout,
+        )
     if command == "progress":
         return core.progress(
             workspace,
@@ -113,7 +141,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             arguments.summary,
             arguments.hunk,
             arguments.thread_id,
-            agents.resolve_agent(arguments.agent),
+            _agent(arguments),
         )
     if command == "clear-progress":
         return {
@@ -121,7 +149,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
                 workspace,
                 arguments.proposal_id,
                 arguments.hunk,
-                agents.resolve_agent(arguments.agent),
+                _agent(arguments),
                 arguments.thread_id,
             )
         }
@@ -131,7 +159,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             arguments.proposal_id,
             arguments.hunk,
             _body(arguments),
-            agents.resolve_agent(arguments.agent),
+            _agent(arguments),
         )
     if command == "reply-thread":
         return core.reply_thread(
@@ -139,7 +167,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             arguments.proposal_id,
             arguments.thread_id,
             _body(arguments),
-            agents.resolve_agent(arguments.agent),
+            _agent(arguments),
         )
     raise ValueError(f"Unknown command: {command}")
 

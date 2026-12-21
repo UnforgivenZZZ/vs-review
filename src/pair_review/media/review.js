@@ -14,20 +14,43 @@ function updateDraft(h){
  if(!item.body.trim()&&!Object.hasOwn(item,'decision'))delete drafts[h];else drafts[h]=item;
  persist();vscode.postMessage({type:'draft',hunk:h,value:item});renderControls();
 }
-function setDecision(h,decision){
- const item={...(drafts[h]||{}),body:document.getElementById('body-'+h).value,line:document.getElementById('line-'+h).value||null};
- if(decision===(statusOf(h)==='pending'?null:statusOf(h)))delete item.decision;else item.decision=decision;
- drafts[h]=item;updateDraft(h);
+function applyDecision(h,decision){
+ const prior=drafts[h]||{};
+ const item={...prior,body:document.getElementById('body-'+h).value,line:document.getElementById('line-'+h).value||null};
+ const submitted=statusOf(h)==='pending'?null:statusOf(h);
+ if(Object.hasOwn(prior,'decision')&&decision===prior.decision)delete item.decision;
+ else if(decision===submitted)delete item.decision;
+ else item.decision=decision;
+ if(!item.body.trim()&&!Object.hasOwn(item,'decision'))delete drafts[h];else drafts[h]=item;
+ persist();vscode.postMessage({type:'draft',hunk:h,value:item});renderControls();
+}
+function setDecision(h,decision){applyDecision(h,decision)}
+function setAll(decision){
+ const ids=feedback.hunks.map(h=>h.id);if(!ids.length)return;
+ const effective=h=>{const d=drafts[h];return d&&Object.hasOwn(d,'decision')?d.decision:(statusOf(h)==='pending'?null:statusOf(h))};
+ const clear=ids.every(h=>effective(h)===decision);
+ for(const h of ids){
+  const prior=drafts[h]||{};
+  const item={...prior,body:document.getElementById('body-'+h).value,line:document.getElementById('line-'+h).value||null};
+  const submitted=statusOf(h)==='pending'?null:statusOf(h);
+  if(clear||decision===submitted)delete item.decision;else item.decision=decision;
+  if(!item.body.trim()&&!Object.hasOwn(item,'decision'))delete drafts[h];else drafts[h]=item;
+  persist();vscode.postMessage({type:'draft',hunk:h,value:item});
+ }
+ renderControls();
 }
 function renderControls(){
  for(const h of feedback.hunks){
   const d=drafts[h.id],has=d&&Object.hasOwn(d,'decision');
   const displayed=has?(d.decision||'pending'):h.status;
   document.getElementById('status-'+h.id).textContent=`Submitted: ${h.status}${has?' → Draft: '+displayed:''}`;
-  for(const a of ['accept','reject']) document.querySelector(`button[data-action="${a}"][data-hunk="${h.id}"]`).setAttribute('aria-pressed',String(displayed===(a==='accept'?'accepted':'rejected')));
+  for(const a of ['approve','reject'])document.querySelector(`button[data-action="${a}"][data-hunk="${h.id}"]`).setAttribute('aria-pressed',String(displayed===(a==='approve'?'accepted':'rejected')));
+  const card=document.getElementById('section-'+h.id);
+  if(card){card.classList.toggle('decision-accepted',displayed==='accepted');card.classList.toggle('decision-rejected',displayed==='rejected');card.dataset.decision=displayed;}
  }
  document.getElementById('draft-count').textContent=(Object.keys(drafts).length+Object.keys(inlineDrafts).length)+' draft item(s)';
  document.querySelectorAll('button,input,textarea').forEach(el=>{el.disabled=busy});
+ document.querySelectorAll('button[data-action="approve-all"],button[data-action="reject-all"]').forEach(el=>{el.disabled=busy||!feedback.hunks.length});
  document.querySelectorAll('button[data-action="send"]').forEach(el=>{el.disabled=busy||!drafts[el.dataset.hunk]?.body?.trim()});
  document.querySelectorAll('button[data-action="submit"]').forEach(el=>{el.disabled=busy||(el.dataset.hunk==='all'?!(Object.keys(drafts).length+Object.keys(inlineDrafts).length):!drafts[el.dataset.hunk]&&!Object.values(inlineDrafts).some(c=>c.hunk===el.dataset.hunk))});
 }
@@ -77,9 +100,8 @@ document.addEventListener('input',e=>{if(!busy&&e.target.dataset.field)updateDra
 document.addEventListener('click',e=>{
  const b=e.target.closest('button[data-action]');if(!b||busy)return;
  const {action:a,hunk:h}=b.dataset;
- if(a==='accept'||a==='reject')setDecision(h,a==='accept'?'accepted':'rejected');
- else if(a==='undo')setDecision(h,null);
- else if(a==='discard'){delete drafts[h];persist();fillDrafts(h);vscode.postMessage({type:'discard',hunk:h});renderControls()}
+ if(a==='approve'||a==='reject')setDecision(h,a==='approve'?'accepted':'rejected');
+ else if(a==='approve-all'||a==='reject-all')setAll(a==='approve-all'?'accepted':'rejected');
  else if(a==='send'){busy=true;renderControls();vscode.postMessage({type:'sendComment',hunk:h,value:drafts[h]})}
  else if(a==='submit'){
   const selected=Object.fromEntries(Object.entries(drafts).filter(([key])=>h==='all'||h===key));
