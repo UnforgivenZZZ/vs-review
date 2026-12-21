@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pair_review import topics
+from pair_review import core, topics
 
 
 class BridgeProcess:
@@ -133,7 +133,10 @@ def test_cli_bridge_topic_monitor_integration(workspace: Path):
         assert event["sessionId"] == "as1"
         assert event["reviewId"] == "cr1"
         assert event["proposal"] == proposal["id"]
-        assert "Run the flow" not in json.dumps(event)
+        assert event["topicCursor"] == event["id"]
+        assert event["decisions"] == [{"hunk": "h1", "status": "accepted"}]
+        assert [comment["body"] for comment in event["comments"]] == ["Run the flow"]
+        assert event["comments"][0]["hunk"] == "h1"
 
         feedback = cli(workspace, "feedback", proposal["id"])
         assert feedback.returncode == 0, feedback.stderr
@@ -185,6 +188,8 @@ def test_cli_bridge_topic_monitor_integration(workspace: Path):
         second = finish_subscribe(monitor)
         assert second["proposalRevision"] == 2
         assert second["revision"] != revised_result["revision"]
+        assert second["decisions"] == [{"hunk": "h1", "status": "accepted"}]
+        assert [comment["body"] for comment in second["comments"]] == ["Second round"]
         assert (workspace / "a.txt").read_text(encoding="utf-8") == "REVISED\ntwo\nthree\nfour\n"
         final = json.loads(cli(workspace, "feedback", proposal["id"]).stdout)
         assert [comment["body"] for comment in final["comments"][-1:]] == ["Second round"]
@@ -250,3 +255,140 @@ def test_two_sessions_never_receive_each_others_feedback(workspace: Path):
             wrong_monitor.kill()
             wrong_monitor.wait(timeout=5)
         bridge.close()
+
+
+def test_feedback_since_returns_only_new_items_with_locations(workspace: Path):
+    candidate = workspace / ".pair-review" / "candidates" / "a.txt"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text("ONE\ntwo\nthree\nfour\n", encoding="utf-8")
+    proposed = cli(
+        workspace,
+        "propose",
+        "--target",
+        "a.txt",
+        "--candidate",
+        ".pair-review/candidates/a.txt",
+        "--session",
+        "as1",
+        "--review-id",
+        "cr1",
+    )
+    assert proposed.returncode == 0, proposed.stderr
+    proposal = json.loads(proposed.stdout)
+    initial_cursor = proposal["topicCursor"]
+
+    # Publish an inline comment first (no hunk decision).
+    inline = core.save_inline_draft(
+        workspace,
+        proposal["id"],
+        {"side": "original", "startLine": 2, "endLine": 3},
+        "Inline question",
+    )
+    core.submit_review(workspace, proposal["id"], f"thread:{inline['threadId']}")
+    first = json.loads(cli(workspace, "feedback", proposal["id"], "--since", initial_cursor).stdout)
+    assert first["decisions"] == []
+    assert len(first["comments"]) == 1
+    comment = first["comments"][0]
+    assert comment["body"] == "Inline question"
+    for field in ("threadId", "side", "startLine", "endLine", "quotedCode", "hunk"):
+        assert comment[field] == inline[field]
+    assert first["topicCursor"] == topics.latest(workspace, "as1@cr1")["id"]
+    cursor_after_first = first["topicCursor"]
+
+    # Publish a hunk decision and comment in a second event.
+    core.draft(workspace, proposal["id"], "h1", {"decision": "accepted", "body": "Hunk note"})
+    core.submit_review(workspace, proposal["id"], "h1")
+    second = json.loads(cli(workspace, "feedback", proposal["id"], "--since", cursor_after_first).stdout)
+    assert second["decisions"] == [{"hunk": "h1", "status": "accepted"}]
+    assert [item["body"] for item in second["comments"]] == ["Hunk note"]
+    assert second["topicCursor"] != cursor_after_first
+
+    # Since the latest cursor, there is nothing new; full feedback still has history.
+    empty = json.loads(cli(workspace, "feedback", proposal["id"], "--since", second["topicCursor"]).stdout)
+    assert empty["decisions"] == []
+    assert empty["comments"] == []
+    full = json.loads(cli(workspace, "feedback", proposal["id"]).stdout)
+    assert len(full["comments"]) == 2
+    assert [hunk["status"] for hunk in full["hunks"]] == ["accepted"]
+
+    unknown = cli(workspace, "feedback", proposal["id"], "--since", "not-a-cursor")
+    assert unknown.returncode == 1
+    assert "Unknown topic cursor" in json.loads(unknown.stderr)["error"]["message"]
+
+
+def test_subscribe_settle_batches_burst_and_prints_new_items(workspace: Path):
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as1", review_id="cr1")
+    monitor = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pair_review.cli",
+            "--workspace",
+            str(workspace),
+            "subscribe",
+            "as1@cr1",
+            "--session",
+            "as1",
+            "--after",
+            proposal["topicCursor"],
+            "--settle",
+            "0.5",
+            "--poll",
+            "0.05",
+        ],
+        cwd=workspace,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(0.15)
+        core.draft(workspace, proposal["id"], "general", {"body": "first comment"})
+        core.send_draft_comment(workspace, proposal["id"], "general")
+        time.sleep(0.15)
+        assert monitor.poll() is None, "subscribe exited before the settle window ended"
+        core.draft(workspace, proposal["id"], "h1", {"decision": "rejected", "body": "second comment"})
+        core.submit_review(workspace, proposal["id"], "h1")
+        event = finish_subscribe(monitor)
+        assert event["topicCursor"] == topics.cursor(workspace, "as1@cr1")
+        assert event["decisions"] == [{"hunk": "h1", "status": "rejected"}]
+        assert [comment["body"] for comment in event["comments"]] == ["first comment", "second comment"]
+    finally:
+        if monitor.poll() is None:
+            monitor.kill()
+            monitor.wait(timeout=5)
+
+
+def test_legacy_session_proposal_without_review_id_recovers_manifest(workspace: Path):
+    candidate = workspace / ".pair-review" / "candidates" / "a.txt"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text("new", encoding="utf-8")
+    proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as1", review_id="cr1")
+    proposal_file = workspace / ".pair-review" / "proposals" / f"{proposal['id']}.dff"
+    data = json.loads(proposal_file.read_text(encoding="utf-8"))
+    data.pop("reviewId", None)
+    data.pop("topic", None)
+    proposal_file.write_text(json.dumps(data), encoding="utf-8")
+    topics.meta_path(workspace, "as1@cr1").unlink()
+
+    loaded = core.load(workspace, proposal["id"])
+    assert loaded["sessionId"] == "as1"
+    assert loaded["reviewId"] == proposal["id"]
+    assert loaded["topic"] == f"as1@{proposal['id']}"
+    manifest = topics.resolve(workspace, f"as1@{proposal['id']}", "as1")
+    assert manifest["proposal"] == proposal["id"]
+    state = core.feedback(workspace, proposal["id"])
+    assert state["topic"] == f"as1@{proposal['id']}"
+    bridge = BridgeProcess(workspace)
+    try:
+        live = bridge.request("reviewState", {"id": proposal["id"]})
+        assert live["feedback"]["topic"] == f"as1@{proposal['id']}"
+    finally:
+        bridge.close()
+
+    core.draft(workspace, proposal["id"], "h1", {"decision": "accepted", "body": "legacy works"})
+    core.submit_review(workspace, proposal["id"], "h1")
+    event = topics.latest(workspace, f"as1@{proposal['id']}")
+    assert event is not None
+    assert event["proposal"] == proposal["id"]
+    assert event["decisions"] == [{"hunk": "h1", "status": "accepted"}]

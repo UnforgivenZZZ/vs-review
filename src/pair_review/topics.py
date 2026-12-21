@@ -114,6 +114,8 @@ def publish(
     proposal_revision: int,
     revision: str,
     kind: str = "feedback",
+    decisions: list[dict[str, Any]] | None = None,
+    comments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     meta = resolve(root, topic, session)
     if meta["reviewId"] != review or meta["proposal"] != proposal:
@@ -128,6 +130,8 @@ def publish(
         "proposalRevision": proposal_revision,
         "revision": revision,
         "kind": kind,
+        "decisions": list(decisions or []),
+        "comments": list(comments or []),
         "at": _now(),
     }
     path = topic_path(root, topic)
@@ -135,6 +139,29 @@ def publish(
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(event, ensure_ascii=False) + "\n")
     return event
+
+
+def _events(root: str | Path, topic: str, meta: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    meta = meta or resolve(root, topic)
+    path = topic_path(root, topic)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    events: list[dict[str, Any]] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if not _matches(event, meta):
+            raise ValueError("Topic event does not belong to this subscriber")
+        events.append(event)
+    return events
 
 
 def latest(root: str | Path, topic: str) -> dict[str, Any] | None:
@@ -169,6 +196,41 @@ def cursor(root: str | Path, topic: str) -> str:
     return str(event.get("id")) if event is not None and event.get("id") else "0"
 
 
+def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
+    decisions: dict[str, str] = {}
+    comments: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in events:
+        raw_decisions = event.get("decisions")
+        if isinstance(raw_decisions, list):
+            for item in raw_decisions:
+                if isinstance(item, dict) and isinstance(item.get("hunk"), str):
+                    decisions[item["hunk"]] = item.get("status") if item.get("status") in ("accepted", "rejected", "pending") else "pending"
+        raw_comments = event.get("comments")
+        if isinstance(raw_comments, list):
+            for item in raw_comments:
+                if not isinstance(item, dict):
+                    continue
+                identity = str(item.get("id")) if item.get("id") is not None else None
+                if identity is not None and identity in seen:
+                    continue
+                if identity is not None:
+                    seen.add(identity)
+                comments.append(item)
+    return {"decisions": [{"hunk": hunk, "status": status} for hunk, status in decisions.items()], "comments": comments}
+
+
+def events_after(root: str | Path, topic: str, after: str | None) -> list[dict[str, Any]]:
+    meta = resolve(root, topic)
+    events = _events(root, topic, meta)
+    if after is None or str(after) == "0":
+        return events
+    for index, event in enumerate(events):
+        if str(event.get("id")) == str(after):
+            return events[index + 1 :]
+    raise ValueError("Unknown topic cursor")
+
+
 def subscribe(
     root: str | Path,
     topic: str,
@@ -176,25 +238,56 @@ def subscribe(
     after: str | None = None,
     poll: float = 0.2,
     timeout: float | None = None,
+    settle: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     meta = resolve(root, topic, session)
     if poll <= 0:
         raise ValueError("Poll interval must be positive")
+    if settle < 0:
+        raise ValueError("Settle interval must be nonnegative")
     baseline = cursor(root, topic) if after is None else str(after)
     if after is None:
         baseline_event = latest(root, topic)
         if baseline_event is not None and not _matches(baseline_event, meta):
             raise ValueError("Topic event does not belong to this subscriber")
     deadline = None if timeout is None else clock() + timeout
-    while True:
+    first: dict[str, Any] | None = None
+    while first is None:
         event = latest(root, topic)
         if event is not None:
             if not _matches(event, meta):
                 raise ValueError("Topic event does not belong to this subscriber")
             if str(event.get("id")) != baseline:
-                return event
+                first = event
+                break
         if deadline is not None and clock() >= deadline:
             raise TimeoutError("Timed out waiting for topic update")
         sleep(poll)
+    collected: list[dict[str, Any]] = [first]
+    last_id = str(first.get("id"))
+    quiet_since = clock()
+    while settle > 0:
+        elapsed = clock() - quiet_since
+        if elapsed >= settle:
+            break
+        sleep(min(poll, settle - elapsed))
+        event = latest(root, topic)
+        if event is not None:
+            if not _matches(event, meta):
+                raise ValueError("Topic event does not belong to this subscriber")
+            if str(event.get("id")) != last_id:
+                collected.append(event)
+                last_id = str(event.get("id"))
+                quiet_since = clock()
+        if deadline is not None and clock() >= deadline:
+            raise TimeoutError("Timed out waiting for topic update")
+    changes = aggregate(collected)
+    latest_event = collected[-1]
+    return {
+        **latest_event,
+        "topicCursor": str(latest_event.get("id")),
+        "decisions": changes["decisions"],
+        "comments": changes["comments"],
+    }
