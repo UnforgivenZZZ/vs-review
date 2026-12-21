@@ -1,6 +1,6 @@
 # Pair Review 0.4.0
 
-A local-first reimplementation of Pair Review 0.4.0 using **Agent Skill + Python CLI + a thin VS Code host**. Agents submit complete candidate files and read published feedback through the local `pair-review` CLI, while reviewers inspect full diffs, discuss individual lines, draft Accept/Reject decisions, and apply changes through Submit in the current VS Code window. No MCP server is required. Pair Review publishes feedback events to a local topic; each agent starts its own background monitor for the topic using its harness's background-task facility.
+A local-first reimplementation of Pair Review 0.4.0 using **Agent Skill + Python CLI + a thin VS Code host**. Agents submit complete candidate files and read published feedback through the local `pair-review` CLI, while reviewers inspect full diffs, discuss individual lines, draft Approve/Reject decisions, and apply changes through Submit in the current VS Code window. No MCP server is required. Pair Review publishes feedback events to a local topic; each agent starts its own background monitor for the topic using its harness's background-task facility.
 
 ## Architecture
 
@@ -27,12 +27,12 @@ VS Code thin host ── JSON-lines ── Python review bridge
 
 All review rules and file writes live in the Python code under `src/pair_review/`. The `vscode/` directory only adapts VS Code APIs. An embedded window and native Comments API require a JavaScript host, but that host does not contain a second review engine.
 
-The CLI only exposes agent operations: `propose`, `revise`, `feedback`, `progress`, `clear-progress`, `reply`, `reply-thread`, and `subscribe`. Accept, Reject, Submit, and draft modification exist only in the VS Code review UI; agents cannot approve their own changes through the CLI.
+The CLI only exposes agent operations: `propose`, `revise`, `feedback`, `progress`, `clear-progress`, `reply`, `reply-thread`, and `subscribe`. Approve, Reject, Submit, and draft modification exist only in the VS Code review UI; agents cannot approve their own changes through the CLI.
 
 ## Features
 
 - Full original, proposed, and submitted-result previews. The submitted result includes only accepted decisions that have been submitted.
-- One review tab per file change, with per-hunk Accept, Reject, and Undo.
+- One review tab per file change, with per-hunk Approve, Reject, and Submit controls plus one-click Approve all / Reject all for the whole review; approved/rejected changes are highlighted with VS Code theme background colors.
 - Comment-driven `revise` updates refresh the existing tab and preserve every prior comment and reply with revision labels; superseded snapshots and state are archived.
 - File-centric grouping: one outer group per file, internal hunk IDs hidden from the UI, and a file-scoped Compare full files action on the file bar.
 - Diff syntax colors for keywords, statements, strings, numbers, and comments remain visible over added/removed line backgrounds.

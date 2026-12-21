@@ -130,10 +130,9 @@ def render_html(
         changes.append(
             f'<section class="change-card" id="section-{hunk_id}"><header class="change-header"><b>{change_label} · original L{hunk["start"] + 1}</b><span id="status-{hunk_id}"></span></header>'
             f'<details open><summary>Show changed lines · {escape(language(proposal["path"]))}</summary><div class="diff">{removed}{inserted}{empty}</div></details>'
-            f'<div class="actions"><button data-action="source" data-hunk="{hunk_id}">View in full file</button>'
-            f'<button data-action="accept" data-hunk="{hunk_id}">Accept</button><button data-action="reject" data-hunk="{hunk_id}">Reject</button>'
-            f'<button data-action="undo" data-hunk="{hunk_id}">Undo decision</button><button data-action="discard" data-hunk="{hunk_id}">Discard draft</button>'
-            f'<button class="primary" data-action="submit" data-hunk="{hunk_id}">Submit this change</button></div>'
+            f'<div class="actions"><button data-action="approve" data-hunk="{hunk_id}">Approve</button>'
+            f'<button data-action="reject" data-hunk="{hunk_id}">Reject</button>'
+            f'<button class="primary" data-action="submit" data-hunk="{hunk_id}">Submit</button></div>'
             f'<div class="activity" id="activity-{hunk_id}"></div><div class="comments" id="comments-{hunk_id}"></div>'
             f'<div class="inline-drafts" id="inline-drafts-{hunk_id}"></div>{form(hunk_id)}</section>'
         )
@@ -143,8 +142,7 @@ def render_html(
         '<div class="activity" id="activity-general"></div><div class="comments" id="comments-general"></div>'
         '<div class="inline-drafts" id="inline-drafts-general"></div>'
         + form("general")
-        + '<div class="actions"><button data-action="discard" data-hunk="general">Discard draft</button>'
-        '<button class="primary" data-action="submit" data-hunk="general">Submit discussion</button></div></section>'
+        + '<div class="actions"><button class="primary" data-action="submit" data-hunk="general">Submit</button></div></section>'
     )
     initial = json.dumps(
         {
@@ -159,7 +157,7 @@ def render_html(
     client = _media("review.js")
     file_actions = (
         '<div class="file-actions"><button data-action="diff">Compare full files</button>'
-        '<button data-action="source">Full proposed file</button><button data-action="resolved">Submitted result</button></div>'
+        '<button data-action="resolved">Submitted result</button></div>'
     )
     return (
         "<!doctype html><html><head><meta charset=\"UTF-8\">"
@@ -167,8 +165,9 @@ def render_html(
         f'<meta name="viewport" content="width=device-width, initial-scale=1"><style nonce="{nonce}">{css}</style></head><body>'
         '<div class="eyebrow">PAIR REVIEW · DRAFT → SUBMIT → DISCUSS</div>'
         f'<h1>{escape(proposal["title"])}</h1><p class="proposal-meta">Agent: {escape(proposal["agent"])} · revision {proposal.get("proposalRevision", 1)} · discussion history preserved</p>'
-        '<p class="hint">Accept and Reject stay as drafts until Submit. Comments can stay in the review or be sent individually with Send comment. In Compare full files, use the line gutter + to comment directly.</p>'
-        '<div class="toolbar"><button class="primary" data-action="submit" data-hunk="all">Submit all reviews</button><span id="draft-count"></span></div>'
+        '<p class="hint">Approve and Reject stay as drafts until Submit. Selected changes are highlighted with theme backgrounds. Comments can be sent individually with Send comment. In Compare full files, use the line gutter + to comment directly.</p>'
+        '<div class="toolbar"><button data-action="approve-all">Approve all</button><button data-action="reject-all">Reject all</button>'
+        '<button class="primary" data-action="submit" data-hunk="all">Submit all reviews</button><span id="draft-count"></span></div>'
         '<p id="notice" role="status" aria-live="polite"></p>'
         f'<main class="file-group" data-file="{escape(proposal["path"])}"><header class="file-header"><div><div class="file-kicker">FILE CHANGE</div>'
         f'<b class="file-path">{escape(proposal["path"])}</b><span class="file-count">Revision {proposal.get("proposalRevision", 1)} · {total_changes} change{"s" if total_changes != 1 else ""}</span></div>{file_actions}</header>'

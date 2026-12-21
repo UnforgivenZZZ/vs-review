@@ -17,17 +17,22 @@ function setup(t){
  const sent=[],errors=[],console=new VirtualConsole();console.on('jsdomError',error=>errors.push(error.message));
  const dom=new JSDOM(page,{runScripts:'dangerously',virtualConsole:console,beforeParse(window){window.acquireVsCodeApi=()=>({postMessage:message=>sent.push(JSON.parse(JSON.stringify(message))),setState:()=>{},getState:()=>null})}});
  t.after(()=>dom.window.close());const window=dom.window,document=window.document;
- const click=(action,hunk)=>document.querySelector(`button[data-action="${action}"][data-hunk="${hunk}"]`).click();
+ const click=(action,hunk)=>{const selector=hunk?`button[data-action="${action}"][data-hunk="${hunk}"]`:`button[data-action="${action}"]`;document.querySelector(selector).click()};
  const input=(hunk,text)=>{const field=document.getElementById('body-'+hunk);field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}))};
  const update=message=>window.dispatchEvent(new window.MessageEvent('message',{data:message}));
  return{window,document,sent,errors,feedback,click,input,update};
 }
 
-test('accept/reject/comment remain drafts and undo preserves text',t=>{
- const x=setup(t);x.click('accept','h1');x.input('h1','Why?');
+test('approve/reject toggle stays drafts, highlights cards, and preserves text',t=>{
+ const x=setup(t);x.click('approve','h1');x.input('h1','Why?');
  assert.match(x.document.getElementById('status-h1').textContent,/Draft: accepted/);
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-accepted'));
  assert.equal(x.sent.some(message=>message.type==='submitReview'),false);
- x.click('undo','h1');assert.doesNotMatch(x.document.getElementById('status-h1').textContent,/Draft: accepted/);
+ x.click('approve','h1');assert.doesNotMatch(x.document.getElementById('status-h1').textContent,/Draft: accepted/);
+ assert.equal(x.document.getElementById('section-h1').classList.contains('decision-accepted'),false);
+ assert.equal(x.document.getElementById('body-h1').value,'Why?');
+ x.click('reject','h1');assert.match(x.document.getElementById('status-h1').textContent,/Draft: rejected/);
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-rejected'));
  assert.equal(x.document.getElementById('body-h1').value,'Why?');assert.deepEqual(x.errors,[]);
 });
 
@@ -41,17 +46,20 @@ test('live reply preserves focused text and collapsed diff state',t=>{
 });
 
 test('single submit selects and clears only its own draft',t=>{
- const x=setup(t);x.click('accept','h1');x.input('h1','first comment');x.input('h2','second comment');x.click('submit','h1');
+ const x=setup(t);x.click('approve','h1');x.input('h1','first comment');x.input('h2','second comment');x.click('submit','h1');
  const message=x.sent.find(item=>item.type==='submitReview');assert.deepEqual(Object.keys(message.drafts),['h1']);
  assert.equal(message.drafts.h1.decision,'accepted');assert.equal(x.document.getElementById('body-h2').disabled,true);
  x.update({type:'submitted',scope:'h1',feedback:{...x.feedback,hunks:[{id:'h1',status:'accepted'},{id:'h2',status:'pending'}]}});
  assert.equal(x.document.getElementById('body-h1').value,'');assert.equal(x.document.getElementById('body-h2').value,'second comment');
- x.click('undo','h1');assert.match(x.document.getElementById('status-h1').textContent,/Submitted: accepted → Draft: pending/);
- assert.equal(x.sent.at(-1).value.decision,null);assert.deepEqual(x.errors,[]);
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-accepted'));
+ x.click('reject','h1');assert.match(x.document.getElementById('status-h1').textContent,/Submitted: accepted → Draft: rejected/);
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-rejected'));
+ x.click('reject','h1');assert.doesNotMatch(x.document.getElementById('status-h1').textContent,/Draft: rejected/);
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-accepted'));assert.deepEqual(x.errors,[]);
 });
 
 test('failed submit preserves text and decision for retry',t=>{
- const x=setup(t);x.click('accept','h1');x.input('h1','Must not be lost');x.click('submit','all');
+ const x=setup(t);x.click('approve','h1');x.input('h1','Must not be lost');x.click('submit','all');
  x.update({type:'error',message:'Conflict: source changed'});
  assert.equal(x.document.getElementById('body-h1').value,'Must not be lost');
  assert.match(x.document.getElementById('status-h1').textContent,/Draft: accepted/);
@@ -74,8 +82,8 @@ test('inline drafts enable scoped submit without replacing panel drafts',t=>{
  assert.equal(x.document.getElementById('inline-drafts-h1').textContent,'');assert.equal(x.document.getElementById('body-h2').value,'Keep my panel draft');
 });
 
-test('Send comment leaves Accept and all other drafts private',t=>{
- const x=setup(t);x.click('accept','h1');x.input('h1','Can you explain?');x.input('h2','Private question');x.click('send','h1');
+test('Send comment leaves Approve and all other drafts private',t=>{
+ const x=setup(t);x.click('approve','h1');x.input('h1','Can you explain?');x.input('h2','Private question');x.click('send','h1');
  const message=x.sent.find(item=>item.type==='sendComment');assert.equal(message.value.body,'Can you explain?');
  assert.equal(x.sent.some(item=>item.type==='submitReview'),false);
  x.update({type:'commentSent',hunk:'h1',feedback:{...x.feedback,comments:[{id:'sent',hunk:'h1',body:'Can you explain?',author:'reviewer',at:'2026-11-11'}]},draft:{decision:'accepted',body:'',line:null}});
@@ -88,9 +96,32 @@ test('file changes share one file group and diff action lives on the file bar',t
  assert.equal(x.document.querySelectorAll('.file-group').length,1);
  assert.equal(x.document.querySelectorAll('.file-group[data-file="example.ts"] .change-card').length,3);
  assert.equal(x.document.querySelectorAll('.file-header button[data-action="diff"]').length,1);
+ assert.equal(x.document.querySelectorAll('.file-header button[data-action="source"]').length,0);
  assert.equal(x.document.querySelectorAll('.toolbar button[data-action="diff"]').length,0);
  assert.doesNotMatch(x.document.querySelector('.file-body').textContent,/h[123] · original/);
  assert.match(x.document.querySelector('.change-header').textContent,/Change 1 of 2/);
+});
+
+test('Approve all and Reject all update every hunk and highlight theme backgrounds',t=>{
+ const x=setup(t);
+ assert.equal(x.document.querySelectorAll('button[data-action="undo"],button[data-action="discard"],button[data-action="source"]').length,0);
+ assert.equal(x.document.querySelectorAll('button[data-action="accept"]').length,0);
+ x.click('approve-all');
+ for(const id of ['h1','h2']){assert.match(x.document.getElementById('status-'+id).textContent,/Draft: accepted/);assert.ok(x.document.getElementById('section-'+id).classList.contains('decision-accepted'));}
+ const approved=x.sent.filter(message=>message.type==='draft');
+ assert.equal(approved.at(-1).hunk,'h2');assert.equal(approved.at(-1).value.decision,'accepted');
+ x.click('reject-all');
+ for(const id of ['h1','h2']){assert.match(x.document.getElementById('status-'+id).textContent,/Draft: rejected/);assert.ok(x.document.getElementById('section-'+id).classList.contains('decision-rejected'));}
+ assert.equal(x.sent.filter(message=>message.type==='draft').at(-1).value.decision,'rejected');
+ x.click('approve','h1');
+ assert.ok(x.document.getElementById('section-h1').classList.contains('decision-accepted'));
+ assert.ok(x.document.getElementById('section-h2').classList.contains('decision-rejected'));
+ const css=x.document.querySelector('style').textContent;
+ assert.ok(css.includes('.change-card.decision-accepted'));
+ assert.ok(css.includes('.change-card.decision-rejected'));
+ assert.ok(css.includes('--vscode-diffEditor-insertedLineBackground'));
+ assert.ok(css.includes('--vscode-diffEditor-removedLineBackground'));
+ assert.deepEqual(x.errors,[]);
 });
 
 test('speaker cards have distinct roles and thinking disappears after the formal reply',t=>{

@@ -32,6 +32,11 @@ def test_review_html_escapes_metadata_and_contains_full_controls():
     page = render_html(proposal, {"decisions": {}}, feedback)
     assert "Review &lt;script&gt;alert(1)&lt;/script&gt;" in page
     assert "Review <script>alert(1)</script>" not in page
-    for label in ("Submit all reviews", "Full proposed file", "Compare full files", "Submitted result", "Send comment"):
+    for label in ("Approve", "Reject", "Approve all", "Reject all", "Submit", "Submit all reviews", "Compare full files", "Submitted result", "Send comment"):
         assert label in page
+    for removed in ("Full proposed file", "View in full file", "Undo decision", "Discard draft", "Accept"):
+        assert removed not in page
+    assert "decision-accepted" in page
     assert "hljs-keyword" in page
+    assert "--vscode-diffEditor-insertedLineBackground" in page
+    assert "--vscode-diffEditor-removedLineBackground" in page
