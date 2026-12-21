@@ -211,6 +211,7 @@ def submit(
         "sessionId": session_id,
         "reviewId": review,
         "topic": topic,
+        "topicCursor": topics.cursor(root, topic),
         "file": str(file),
         "hunks": [hunk["id"] for hunk in hunks],
         "revision": feedback(root, identifier)["revision"],
@@ -281,6 +282,7 @@ def revise(
         "sessionId": updated["sessionId"],
         "reviewId": updated["reviewId"],
         "topic": updated["topic"],
+        "topicCursor": topics.cursor(root, updated["topic"]),
         "file": str(safe(root, f".pair-review/proposals/{proposal_id}.dff", True)),
         "hunks": [hunk["id"] for hunk in hunks],
         "proposalRevision": previous_revision + 1,
@@ -472,7 +474,11 @@ def feedback(root: str | Path, proposal_id: str) -> dict[str, Any]:
         "comments": comments,
         "complete": all(hunk["id"] in current_state["decisions"] for hunk in proposal["hunks"]),
     }
-    return {**result, "revision": hashlib.sha256(_json_bytes(result)).hexdigest()}
+    return {
+        **result,
+        "topicCursor": topics.cursor(root, proposal["topic"]),
+        "revision": hashlib.sha256(_json_bytes(result)).hexdigest(),
+    }
 
 
 def draft(root: str | Path, proposal_id: str, hunk: str, value: dict[str, Any]) -> dict[str, Any]:

@@ -68,7 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     subscribe = subcommands.add_parser("subscribe", help="Wait for the next published feedback event on a topic")
     subscribe.add_argument("topic")
     subscribe.add_argument("--session", required=True, help="Agent session ID that owns the topic")
-    subscribe.add_argument("--since", help="Last observed feedback revision; returns immediately if newer")
+    subscribe.add_argument("--after", help="Last observed topicCursor; returns immediately if a newer event exists")
     subscribe.add_argument("--poll", type=float, default=0.2, help="Local filesystem poll interval in seconds")
     subscribe.add_argument("--timeout", type=float, help="Optional timeout in seconds (default: wait forever)")
 
@@ -130,7 +130,7 @@ def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
             workspace,
             arguments.topic,
             arguments.session,
-            arguments.since,
+            arguments.after,
             arguments.poll,
             arguments.timeout,
         )

@@ -186,7 +186,8 @@ def test_cli_reports_missing_candidate_and_workspace_errors(workspace: Path):
 def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
     proposal = core.submit(workspace, "a.txt", "new", agent="opencode", session="as2", review_id="cr2")
     assert proposal["topic"] == "as2@cr2"
-    baseline = proposal["revision"]
+    baseline = proposal["topicCursor"]
+    assert baseline == "0"
     process = subprocess.Popen(
         [
             sys.executable,
@@ -198,7 +199,7 @@ def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
             "as2@cr2",
             "--session",
             "as2",
-            "--since",
+            "--after",
             baseline,
             "--poll",
             "0.05",
@@ -221,13 +222,13 @@ def test_topic_publish_and_subscribe_deliver_updates(workspace: Path):
         assert event["reviewId"] == "cr2"
         assert event["proposal"] == proposal["id"]
         assert event["revision"] == core.feedback(workspace, proposal["id"])["revision"]
-        assert event["revision"] != baseline
+        assert event["id"] != baseline
     finally:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
 
-    immediate = run_cli(workspace, "subscribe", "as2@cr2", "--session", "as2", "--since", baseline)
+    immediate = run_cli(workspace, "subscribe", "as2@cr2", "--session", "as2", "--after", baseline)
     assert immediate.returncode == 0
     assert json.loads(immediate.stdout)["proposal"] == proposal["id"]
 
@@ -239,7 +240,7 @@ def test_topics_are_isolated_by_session_and_review(workspace: Path):
     assert second["topic"] == "as2@cr1"
 
     # A session cannot subscribe to another session's topic, even with the same review ID.
-    wrong = run_cli(workspace, "subscribe", "as1@cr1", "--session", "as2", "--since", first["revision"])
+    wrong = run_cli(workspace, "subscribe", "as1@cr1", "--session", "as2", "--after", first["topicCursor"])
     assert wrong.returncode == 1
     assert "does not belong to this session" in json.loads(wrong.stderr)["error"]["message"]
 
@@ -254,8 +255,8 @@ def test_topics_are_isolated_by_session_and_review(workspace: Path):
             "as2@cr1",
             "--session",
             "as2",
-            "--since",
-            second["revision"],
+            "--after",
+            second["topicCursor"],
             "--poll",
             "0.05",
         ],

@@ -20,7 +20,7 @@ VS Code thin host ── JSON-lines ── Python review bridge
                          ▼
              .pair-review/topics/<topic>.jsonl
                          ▲
-                         │  pair-review subscribe <topic> --since <revision>
+                         │  pair-review subscribe <topic> --session <id> --after <cursor>
                 Agent's own background monitor
                 (harness completion notification wakes the same session)
 ```
@@ -40,7 +40,7 @@ The CLI only exposes agent operations: `propose`, `revise`, `feedback`, `progres
 - Isolation between drafts and submitted feedback, with submission scopes for one hunk, one thread, one comment, or the entire proposal.
 - Inline single-line and multi-line discussions on either the original or proposed side, preserving `threadId`, line ranges, side, and `quotedCode`.
 - Automatic display of agent `reply-thread` responses in the original thread and review panel without refreshing.
-- Local file-based pub/sub topics: published feedback appends an event to `.pair-review/topics/<topic>.jsonl`; `pair-review subscribe <topic> --since <revision>` waits locally and exits with the new event. Agents run their own background monitor so their harness wakes the same session; Pair Review ships no agent-specific wake adapters and no polling command.
+- Local file-based pub/sub topics: published feedback appends an event to `.pair-review/topics/<topic>.jsonl`; `pair-review subscribe <topic> --session <id> --after <cursor>` waits locally and exits with the new event. Agents run their own background monitor so their harness wakes the same session; Pair Review ships no agent-specific wake adapters and no polling command.
 - Independent Send comment actions that do not submit other comments or code decisions.
 - Draft preservation when submission conflicts occur, preventing newer user work from being overwritten; safe withdrawal for new files.
 - UTF-8, BOM, CRLF, new empty files, a 1 MiB file limit, atomic writes, and interrupted-transaction recovery.
@@ -89,10 +89,10 @@ Use pair-review to modify src/example.py and separate reading from parsing.
 The Skill guides the agent through this workflow:
 
 1. Write a complete candidate under `.pair-review/candidates/`.
-2. Run `pair-review propose --target <path> --candidate <path> --title <intent> --agent <agent> --session <session-id> --review-id <review-id>` while leaving the source file unchanged. Save the returned `sessionId`, `topic`, and `revision`.
+2. Run `pair-review propose --target <path> --candidate <path> --title <intent> --agent <agent> --session <session-id> --review-id <review-id>` while leaving the source file unchanged. Save the returned `sessionId`, `topic`, and `topicCursor`.
 3. Open the review panel and full diff automatically in the current VS Code window.
-4. Start a background task using the agent harness's background execution mode that runs `pair-review subscribe <topic> --session <session-id> --since <revision>` and wakes the session when it completes; then end the turn without polling.
-5. When the monitor exits after published feedback, run `pair-review feedback <proposal_id>`, respond through `reply`/`reply-thread` or `revise`, and start a fresh background monitor with the new revision.
+4. Start a background task using the agent harness's background execution mode that runs `pair-review subscribe <topic> --session <session-id> --after <topicCursor>` and wakes the session when it completes; then end the turn without polling.
+5. When the monitor exits after published feedback, run `pair-review feedback <proposal_id>`, respond through `reply`/`reply-thread` or `revise`, and start a fresh background monitor with the new `topicCursor`.
 6. After the reviewer submits, let the Python core apply the accepted hunks. A comment or draft never constitutes approval.
 
 ### CLI commands
@@ -101,10 +101,10 @@ All commands print JSON to stdout. Errors print JSON to stderr and exit non-zero
 
 | Command | Purpose |
 | --- | --- |
-| `pair-review propose --target <path> --candidate <path> [--title ...] [--agent ...] [--session <session-id>] [--review-id <review-id>]` | Create a single-file proposal from a complete candidate without modifying the source file; returns `id`, `sessionId`, `reviewId`, `topic`, `revision`, and hunk IDs |
-| `pair-review revise <proposal_id> --candidate <path> [--title ...] [--agent ...]` | Refresh the same proposal and tab in place while preserving discussion history, session/review identity, and topic; returns `topic` and `revision` |
-| `pair-review feedback <proposal_id>` | Read submitted decisions and published comments, including `sessionId`, `reviewId`, `topic`, and `revision` |
-| `pair-review subscribe <topic> --session <session-id> [--since <revision>] [--poll <seconds>]` | Verify the topic belongs to that session and block locally until the topic has a feedback event newer than `--since`, print the event JSON, and exit; no model call while waiting |
+| `pair-review propose --target <path> --candidate <path> [--title ...] [--agent ...] [--session <session-id>] [--review-id <review-id>]` | Create a single-file proposal from a complete candidate without modifying the source file; returns `id`, `sessionId`, `reviewId`, `topic`, `topicCursor`, `revision`, and hunk IDs |
+| `pair-review revise <proposal_id> --candidate <path> [--title ...] [--agent ...]` | Refresh the same proposal and tab in place while preserving discussion history, session/review identity, and topic; returns `topic`, `topicCursor`, and `revision` |
+| `pair-review feedback <proposal_id>` | Read submitted decisions and published comments, including `sessionId`, `reviewId`, `topic`, `topicCursor`, and `revision` |
+| `pair-review subscribe <topic> --session <session-id> [--after <cursor>] [--poll <seconds>]` | Verify the topic belongs to that session and block locally until the topic has a feedback event with an ID different from `--after`, print the event JSON, and exit; no model call while waiting |
 | `pair-review progress <proposal_id> --summary <text> [--hunk <h1\|general>] [--thread-id <id>] [--agent ...]` | Publish a short live reasoning/work summary without changing feedback or source files |
 | `pair-review clear-progress <proposal_id> [--hunk ...] [--thread-id ...] [--agent ...]` | Clear an unfinished summary when no formal reply will be sent |
 | `pair-review reply <proposal_id> --hunk <hunk> (--body <text> \| --body-file <path\|->) [--agent ...]` | Reply to a hunk or the general discussion |
@@ -135,15 +135,17 @@ When the reviewer publishes decisions or comments (`Submit`, `Send comment`, or 
 
 Events contain metadata only, never raw comment text. Drafts, progress updates, and agent replies do not publish topic events.
 
-`pair-review subscribe <topic> --session <session-id> --since <revision>`:
+`pair-review subscribe <topic> --session <session-id> --after <topicCursor>`:
 
 - resolves the topic manifest and rejects the subscription if the topic does not belong to `--session`;
 - only delivers events whose `topic`, `sessionId`, `reviewId`, and `proposal` match the manifest;
-- returns immediately if the topic already has an event with a different `revision`;
+- returns immediately if the topic's latest event ID differs from `--after`;
 - otherwise waits by polling the local topic file (default every 0.2 seconds, no model calls), prints one event JSON line, and exits 0;
-- when `--since` is omitted, waits for an event published after the subscriber started.
+- when `--after` is omitted, waits for an event published after the subscriber started.
 
-Pair Review does not spawn or resume agent processes and ships no per-agent wake adapters. The **agent's Skill** instructs it to start `pair-review subscribe` as a background task using its own harness's background execution feature (the mode that notifies/wakes the session when the task exits), then end its turn. When the task completes, the harness wakes the same session, the agent calls `pair-review feedback <proposal_id>`, handles the published feedback, and starts a new monitor with the new revision. Agents that cannot run background tasks with completion wake-up need their own adaptation; Pair Review does not provide a built-in fallback.
+`topicCursor` is the ID of the latest topic event (`"0"` if none). It is returned by `propose`, `revise`, and `feedback`; using it instead of `revision` avoids replaying an old feedback event after `revise` changes the feedback revision.
+
+Pair Review does not spawn or resume agent processes and ships no per-agent wake adapters. The **agent's Skill** instructs it to start `pair-review subscribe` as a background task using its own harness's background execution feature (the mode that notifies/wakes the session when the task exits), then end its turn. When the task completes, the harness wakes the same session, the agent calls `pair-review feedback <proposal_id>`, handles the published feedback, and starts a new monitor with the new `topicCursor`. Agents that cannot run background tasks with completion wake-up need their own adaptation; Pair Review does not provide a built-in fallback.
 
 ## Data and boundaries
 

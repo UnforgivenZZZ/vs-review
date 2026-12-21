@@ -163,11 +163,16 @@ def _matches(event: dict[str, Any], meta: dict[str, Any]) -> bool:
     )
 
 
+def cursor(root: str | Path, topic: str) -> str:
+    event = latest(root, topic)
+    return str(event.get("id")) if event is not None and event.get("id") else "0"
+
+
 def subscribe(
     root: str | Path,
     topic: str,
     session: str,
-    since: str | None = None,
+    after: str | None = None,
     poll: float = 0.2,
     timeout: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -176,23 +181,18 @@ def subscribe(
     meta = resolve(root, topic, session)
     if poll <= 0:
         raise ValueError("Poll interval must be positive")
-    baseline_id: str | None = None
-    if since is None:
-        baseline = latest(root, topic)
-        if baseline is not None:
-            if not _matches(baseline, meta):
-                raise ValueError("Topic event does not belong to this subscriber")
-            baseline_id = baseline.get("id")
+    baseline = cursor(root, topic) if after is None else str(after)
+    if after is None:
+        baseline_event = latest(root, topic)
+        if baseline_event is not None and not _matches(baseline_event, meta):
+            raise ValueError("Topic event does not belong to this subscriber")
     deadline = None if timeout is None else clock() + timeout
     while True:
         event = latest(root, topic)
         if event is not None:
             if not _matches(event, meta):
                 raise ValueError("Topic event does not belong to this subscriber")
-            if since is None:
-                if event.get("id") != baseline_id:
-                    return event
-            elif event.get("revision") != since:
+            if str(event.get("id")) != baseline:
                 return event
         if deadline is not None and clock() >= deadline:
             raise TimeoutError("Timed out waiting for topic update")

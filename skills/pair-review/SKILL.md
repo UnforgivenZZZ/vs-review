@@ -27,7 +27,7 @@ All commands print JSON to stdout. Errors print JSON to stderr and return a non-
    - `--candidate` is the complete candidate path inside the workspace.
    - `--session` is your stable agent session ID (for example your harness session ID; if omitted, Pair Review generates a unique one). Never reuse another agent session's ID.
    - `--review-id` is an optional ID unique within this session (for example `cr1`); if omitted, the proposal ID is used. Pair Review derives the immutable topic as `<session>@<review>` (for example `as1@cr1`). Different sessions may use the same review ID without sharing a topic; the same session cannot reuse a review ID.
-   - The JSON response contains `id`, `sessionId`, `reviewId`, `topic`, `file`, `hunks`, and `revision`.
+   - The JSON response contains `id`, `sessionId`, `reviewId`, `topic`, `topicCursor`, `file`, `hunks`, and `revision`.
 4. Return the proposal ID, topic, and purpose to the user. The VS Code extension automatically opens the review panel and full diff. Do not run `code`, `code -n`, or `open -a`, and do not switch workspaces.
 
 A candidate's existence is not authorization. Keep source files unchanged until reviewer submission. Tests, formatters, and other scripts must not bypass review by writing targets. Do not delete files.
@@ -37,16 +37,16 @@ A candidate's existence is not authorization. Keep source files unchanged until 
 After `propose`, `revise`, `reply`, or `reply-thread`, start a **background task** using your harness's background execution facility that notifies/wakes this session when the task completes. The monitor command is:
 
 ```bash
-pair-review subscribe <topic> --session <sessionId> --since <revision>
+pair-review subscribe <topic> --session <sessionId> --after <topicCursor>
 ```
 
-Use the latest `sessionId`, `topic`, and `revision` returned by `propose`, `revise`, or `feedback`. The topic is bound to that session and review; subscribing with a different `--session` is rejected. The command blocks locally without calling any model. When a newer published feedback event arrives on the topic, it prints one JSON event (containing `sessionId`, `reviewId`, `topic`, `proposal`, `proposalRevision`, `revision`) and exits. Your harness's completion notification then wakes this session.
+Use the latest `sessionId`, `topic`, and `topicCursor` returned by `propose`, `revise`, or `feedback`. The topic is bound to that session and review; subscribing with a different `--session` is rejected. The command blocks locally without calling any model. When a newer published feedback event arrives on the topic (an event with an ID different from `topicCursor`), it prints one JSON event (containing `sessionId`, `reviewId`, `topic`, `proposal`, `proposalRevision`, `revision`, `id`) and exits. Your harness's completion notification then wakes this session. If `topicCursor` is not available, omit `--after` to wait for the next event published after subscribing.
 
 - Do not run `pair-review subscribe` as a foreground blocking call.
 - Do not use plain shell `&` or `nohup` if your harness will not wake this session when that process exits.
 - Do not poll or repeatedly check feedback.
 - If your harness cannot run background tasks that wake an idle session, tell the user rather than polling.
-- Start one monitor per active proposal/topic. After handling a wake-up, start a new monitor with the new revision (and stop or ignore stale monitors for the same topic).
+- Start one monitor per active proposal/topic. After handling a wake-up, start a new monitor with the new `topicCursor` (and stop or ignore stale monitors for the same topic).
 - End your turn after the background monitor is running.
 
 When a background monitor completion arrives:
@@ -64,7 +64,7 @@ When a background monitor completion arrives:
    pair-review revise <proposal_id> --candidate <candidate_path>
    ```
    Session ID, review ID, and topic are immutable for this proposal and discussion history is preserved. Reserve `propose` for an independent review/change.
-4. Arm a fresh background monitor with the new `revision` returned by `revise` or `feedback`, then end your turn again.
+4. Arm a fresh background monitor with the new `topicCursor` returned by `revise` or `feedback`, then end your turn again.
 5. The user may submit one hunk at a time and may withdraw previously submitted decisions. Reread `feedback` and the current source file again before continuing any change.
 
 While preparing a response, publish a short user-facing reasoning/work summary for the same hunk or thread:
