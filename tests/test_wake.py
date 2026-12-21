@@ -78,12 +78,12 @@ def test_send_comment_and_coalesced_events_use_latest_revision(workspace: Path):
     assert outbox_events(workspace) == []
 
 
-def test_headless_wake_adapters_pass_auto_approval_flags(workspace: Path):
+def test_headless_wake_adapters_enable_agent_tools(workspace: Path):
     expected = {
-        "claude": ("--permission-mode", "auto"),
-        "qwen-code": ("--approval-mode", "auto"),
+        "claude": [("--permission-mode", "auto")],
+        "qwen-code": [("--approval-mode", "auto-edit"), ("--allowed-tools", "run_shell_command")],
     }
-    for agent, (flag, value) in expected.items():
+    for agent, flags in expected.items():
         for session in ("agent-session-1", None):
             proposal = core.submit(workspace, "a.txt", f"new {agent} {session}", agent=agent, session=session)
             core.draft(workspace, proposal["id"], "h1", {"decision": "accepted", "body": ""})
@@ -91,7 +91,8 @@ def test_headless_wake_adapters_pass_auto_approval_flags(workspace: Path):
             calls = []
             wake.dispatch_once(workspace, spawn=lambda argv, cwd, item: calls.append(argv) or FakeProcess())
             argv = calls[0]
-            assert argv[argv.index(flag) + 1] == value
+            for flag, value in flags:
+                assert argv[argv.index(flag) + 1] == value
 
 
 def test_missing_session_uses_cli_continue_fallback(workspace: Path):
