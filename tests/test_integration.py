@@ -392,3 +392,39 @@ def test_legacy_session_proposal_without_review_id_recovers_manifest(workspace: 
     assert event is not None
     assert event["proposal"] == proposal["id"]
     assert event["decisions"] == [{"hunk": "h1", "status": "accepted"}]
+
+
+def test_sketch_cli_bridge_discussion_and_submit(workspace: Path):
+    created = cli(workspace, "sketch", "--title", "Eviction", "--prompt", "Sketch the cache API")
+    assert created.returncode == 0, created.stderr
+    sketch = json.loads(created.stdout)
+    identifier, session = sketch["id"], sketch["sessionId"]
+    bridge = BridgeProcess(workspace)
+    try:
+        assert "Your sketch" in bridge.request("loadSketch", {"id": identifier})["html"]
+        monitor = start_subscribe(workspace, sketch["topic"], session, "0")
+        bridge.request("sketchAction", {"id": identifier, "action": "ask", "body": "Order?", "code": "def get("})
+        event = finish_subscribe(monitor)
+        assert event["kind"] == "sketch-question" and "sketch" not in event
+        question = event["comments"][0]
+        assert question["quotedCode"] == "def get("
+        result = cli(workspace, "sketch-reply", identifier, "--session", session, "--question", question["id"],
+                     "--body-file", "-", input_text="Try an example.\nAccess A twice.")
+        assert result.returncode == 0, result.stderr
+        state = bridge.request("sketchState", {"id": identifier})
+        assert state["status"] == "open" and state["sketch"] is None
+        assert state["topicCursor"] == event["topicCursor"]
+        assert state["messages"][-1]["questionId"] == question["id"]
+        assert state["messages"][-1]["body"] == "Try an example.\nAccess A twice."
+        monitor = start_subscribe(workspace, sketch["topic"], session, event["topicCursor"])
+        rough = "class Cache(\n  get k -> touch k, return value"
+        bridge.request("sketchAction", {"id": identifier, "action": "submit", "code": rough})
+        final = finish_subscribe(monitor)
+        assert final["kind"] == "sketch-submitted" and final["sketch"] == rough
+        assert not final["comments"]
+        recovered = json.loads(cli(workspace, "sketch-status", identifier, "--session", session).stdout)
+        assert recovered["status"] == "submitted" and recovered["sketch"] == rough
+        assert (workspace / "a.txt").read_text() == "one\ntwo\nthree\nfour\n"
+        assert not (workspace / ".pair-review" / "proposals").exists()
+    finally:
+        bridge.close()

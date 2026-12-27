@@ -502,7 +502,7 @@ def feedback(root: str | Path, proposal_id: str, since: str | None = None) -> di
     revision = hashlib.sha256(_json_bytes(result)).hexdigest()
     if since is not None:
         events = topics.events_after(root, proposal["topic"], since)
-        changes = topics.aggregate(events)
+        changes = topics.aggregate(events, proposal_revision(proposal))
         return {
             "id": proposal_id,
             "sessionId": proposal["sessionId"],
@@ -510,7 +510,7 @@ def feedback(root: str | Path, proposal_id: str, since: str | None = None) -> di
             "topic": proposal["topic"],
             "path": proposal["path"],
             "proposalRevision": proposal_revision(proposal),
-            "topicCursor": topics.cursor(root, proposal["topic"]),
+            "topicCursor": events[-1]["id"] if events else since,
             "revision": revision,
             "since": since,
             "decisions": changes["decisions"],

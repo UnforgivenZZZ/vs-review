@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import core
-from .views import language, render_html
+from . import core, sketches
+from .views import language, render_html, render_sketch
 
 
 class ReviewBridge:
@@ -32,6 +32,16 @@ class ReviewBridge:
 
     def handle(self, method: str, params: dict[str, Any]) -> Any:
         proposal_id = params.get("id", "")
+        if method == "loadSketch":
+            sketch = sketches.state(self.root, proposal_id)
+            return {"title": sketch["title"], "topic": sketch["topic"], "html": render_sketch(sketch)}
+        if method == "sketchSummary":
+            sketch = sketches.state(self.root, proposal_id)
+            return {field: sketch[field] for field in ("title", "status", "createdAt")}
+        if method == "sketchState":
+            return sketches.state(self.root, proposal_id)
+        if method == "sketchAction":
+            return sketches.act(self.root, proposal_id, params["action"], params.get("body", ""), params.get("code", ""))
         if method == "load":
             proposal = self._proposal(proposal_id)
             current_state = core.state(self.root, proposal)
