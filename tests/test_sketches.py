@@ -85,3 +85,44 @@ def test_sketch_html_treats_prompts_and_messages_as_text(workspace: Path):
     assert payload not in html
     assert "&lt;/script&gt;" in html
     assert "Content-Security-Policy" in html
+
+
+@pytest.mark.parametrize("source", [
+    "../outside.py:2", "/etc/hosts:1", ".git/config:1", ".pair-review/x.py:1",
+    "missing.py:2", "a.txt:0", "a.txt:4-2", "a.txt:6", "a.txt:1-9", "a.txt:3-",
+])
+def test_invalid_sketch_location_leaves_no_request(workspace: Path, source: str):
+    with pytest.raises(ValueError):
+        sketches.create(workspace, "Design", "Sketch it", "s", "agent", sources=["a.txt:2", source])
+    assert not (workspace / ".pair-review").exists()
+
+
+def test_moved_sketch_source_does_not_prevent_discussion(workspace: Path):
+    sketch = sketches.create(workspace, "Design", "Sketch it", "s", "agent", sources=["a.txt:1-2"])
+    bridge = ReviewBridge(workspace)
+    original = workspace / "a.txt"
+    original.rename(workspace / "moved.txt")
+    assert bridge.handle("loadSketch", {"id": sketch["id"]})["sources"] == sketch["sources"]
+    with pytest.raises(ValueError, match="not found"):
+        bridge.handle("sketchSource", {"path": "a.txt"})
+    original.symlink_to(workspace / "moved.txt")
+    with pytest.raises(ValueError, match="Symlinks"):
+        bridge.handle("sketchSource", {"path": "a.txt"})
+    assert sketches.act(workspace, sketch["id"], "ask", "File moved?")["status"] == "open"
+
+
+@pytest.mark.parametrize(("language", "filename", "expected", "snippet"), [
+    (None, "service.py", "Python", "def héllo(x):\n\treturn '你' # unfinished\n"),
+    ("typescriptreact", "component.js", "TSX", "const x = <span>{foo}</span>"),
+    ("rust", "a.txt", "Rust", "fn run() {\n  let x = 2;"),
+    ("unknown-language", "a.ts", "TypeScript", "const x: string = 'abc';"),
+    ("python", "", "Python", "class Cache(\n  def get("),
+])
+def test_sketch_coloring_is_lossless_and_private(workspace: Path, language, filename, expected, snippet):
+    result = ReviewBridge(workspace).handle("sketchSyntax", {
+        "code": snippet, "language": language, "filename": filename,
+    })
+    assert result["language"] == expected
+    assert "".join(text for _, text in result["tokens"]) == snippet
+    assert any(kind == "hljs-keyword" for kind, _ in result["tokens"])
+    assert not (workspace / ".pair-review").exists()

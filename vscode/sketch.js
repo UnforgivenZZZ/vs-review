@@ -1,6 +1,25 @@
 'use strict';
 const path = require('node:path');
 
+// Keep the source group beside the sketch and leave keyboard focus in the sketch.
+async function showSource(vscode, folder, panel, bridge, source) {
+  await bridge.request('sketchSource', {path: source.path});
+  const uri = vscode.Uri.joinPath(folder.uri, ...source.path.split('/'));
+  const document = await vscode.workspace.openTextDocument(uri);
+  const start = Math.min(source.startLine, document.lineCount) - 1;
+  const end = Math.min(source.endLine, document.lineCount) - 1;
+  const selection = new vscode.Range(document.lineAt(start).range.start, document.lineAt(end).range.end);
+  const editor = await vscode.window.showTextDocument(document, {
+    viewColumn: panel.viewColumn ? panel.viewColumn + 1 : vscode.ViewColumn.Beside,
+    preview: false, preserveFocus: true, selection
+  });
+  editor.revealRange(selection, vscode.TextEditorRevealType.InCenter);
+  if (source.endLine > document.lineCount) {
+    vscode.window.showWarningMessage(`Pair Sketch: ${source.path} is now shorter. Showing the nearest available lines.`);
+  }
+  return document.languageId;
+}
+
 function registerSketches(vscode, context, bridgeFor) {
   const pattern = '**/.pair-review/sketches/*.json';
   const panels = new Map();
@@ -28,6 +47,28 @@ function registerSketches(vscode, context, bridgeFor) {
     let closed = false;
     const post = message => !disposed && panel.webview.postMessage(message);
     const error = err => post({type: 'error', message: err.message});
+    const sources = initial.sources || [];
+    let syntax = {language: initial.language, filename: sources[0]?.path || ''};
+    const jump = async index => {
+      const source = sources[index];
+      const detected = await showSource(vscode, folder, panel, bridge, source);
+      syntax = {
+        language: initial.language || (detected === 'plaintext' ? null : detected),
+        filename: source.path
+      };
+      post({type: 'location', index});
+    };
+    const openSources = async () => {
+      // Open each file once, with the primary location visible on top.
+      const files = new Map();
+      sources.forEach((source, i) => {
+        if (!files.has(source.path)) files.set(source.path, i);
+      });
+      for (const index of [...files.values()].reverse()) {
+        if (disposed) break;
+        try { await jump(index); } catch (err) { showError(err); }
+      }
+    };
     const update = (state, action) => {
       if (state.status !== 'open') {
         closed = true;
@@ -50,7 +91,13 @@ function registerSketches(vscode, context, bridgeFor) {
       try {
         if (message.type === 'ready') {
           post({type: 'restore', draft: context.workspaceState.get(key)});
+          await openSources();
           await refresh();
+        } else if (message.type === 'source' && Number.isInteger(message.index) && sources[message.index]) {
+          await jump(message.index);
+        } else if (message.type === 'syntax') {
+          const result = await bridge.request('sketchSyntax', {...syntax, code: message.code});
+          post({type: 'syntax', revision: message.revision, ...result});
         } else if (message.type === 'draft' && !closed) {
           // Unsent edits stay in VS Code workspace storage.
           await context.workspaceState.update(key, {code: message.code, body: message.body});

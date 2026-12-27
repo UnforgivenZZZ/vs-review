@@ -3,10 +3,88 @@ const vscode = acquireVsCodeApi();
 const byId = id => document.getElementById(id);
 const code = byId('code'), question = byId('question'), attach = byId('attach');
 const messages = byId('messages');
+const syntax = byId('syntax');
+const sources = initial.sources || [];
 let state = initial;
 let busy = false;
 let attached = '';
 let historyKey;
+let revision = 0, timer, lastCode;
+
+byId('language').textContent = initial.language || 'Plain text';
+byId('sources').hidden = !sources.length;
+sources.forEach(({path, startLine, endLine}, index) => {
+  const button = document.createElement('button');
+  button.textContent = path + ':' + startLine + (endLine === startLine ? '' : '–' + endLine);
+  button.addEventListener('click', () => vscode.postMessage({type: 'source', index}));
+  byId('sources').append(button);
+});
+
+function syncScroll() {
+  byId('numbers').scrollTop = code.scrollTop;
+  syntax.scrollTop = code.scrollTop;
+  syntax.scrollLeft = code.scrollLeft;
+}
+
+// Keep unaffected tokens colored during the round trip to the local lexer.
+function mirrorEdit(text) {
+  let first = syntax.firstChild, last = syntax.lastChild;
+  let start = 0, end = text.length;
+  while (first && text.startsWith(first.textContent, start)) {
+    start += first.textContent.length;
+    first = first.nextSibling;
+  }
+  const before = first ? first.previousSibling : last;
+  while (last !== before && end - last.textContent.length >= start && text.endsWith(last.textContent, end)) {
+    end -= last.textContent.length;
+    last = last.previousSibling;
+  }
+  const stop = last ? last.nextSibling : syntax.firstChild;
+  while (first !== stop) {
+    const next = first.nextSibling;
+    first.remove();
+    first = next;
+  }
+  if (start < end) syntax.insertBefore(document.createTextNode(text.slice(start, end)), stop);
+  syncScroll();
+}
+
+function requestSyntax(force = false) {
+  if (!force && lastCode === code.value) return;
+  lastCode = code.value;
+  revision++;
+  clearTimeout(timer);
+  if (!force && lastCode && code.classList.contains('colored')) mirrorEdit(lastCode);
+  else {
+    code.classList.remove('colored');
+    syntax.replaceChildren();
+  }
+  if (!initial.language && !sources.length) return;
+  timer = setTimeout(() => {
+    vscode.postMessage({type: 'syntax', revision, code: code.value});
+  }, force ? 0 : 60);
+}
+
+function showSyntax(data) {
+  if (data.revision !== revision) return;
+  byId('language').textContent = data.language;
+  if (!data.tokens.length) return;
+  const fragment = document.createDocumentFragment();
+  for (const [kind, value] of data.tokens) {
+    if (!kind) fragment.append(value);
+    else {
+      const span = document.createElement('span');
+      span.className = kind;
+      span.textContent = value;
+      fragment.append(span);
+    }
+  }
+  // Keep the textarea authoritative even if a lexer normalizes incomplete input.
+  if (fragment.textContent !== code.value) return;
+  syntax.replaceChildren(fragment);
+  code.classList.add('colored');
+  syncScroll();
+}
 
 function persist() {
   if (state.status === 'open') {
@@ -35,6 +113,7 @@ function updateControls() {
 }
 
 function updateLines() {
+  requestSyntax();
   const n = code.value.split('\n').length;
   byId('count').textContent = n === 1 ? '1 line' : n + ' lines';
   byId('numbers').textContent = Array.from({length: n}, (_, i) => i + 1).join('\n');
@@ -104,7 +183,7 @@ function send(action) {
   vscode.postMessage(message);
 }
 
-code.addEventListener('scroll', () => { byId('numbers').scrollTop = code.scrollTop; });
+code.addEventListener('scroll', syncScroll);
 code.addEventListener('select', updateControls);
 code.addEventListener('blur', updateControls);
 code.addEventListener('input', () => {
@@ -133,6 +212,13 @@ attach.addEventListener('change', () => {
 });
 for (const action of ['ask', 'submit', 'cancel']) byId(action).addEventListener('click', () => send(action));
 window.addEventListener('message', ({data}) => {
+  if (data.type === 'syntax') return showSyntax(data);
+  if (data.type === 'location') {
+    Array.from(byId('sources').children).forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(i === data.index));
+    });
+    return requestSyntax(true);
+  }
   if (data.type === 'restore' && data.draft && state.status === 'open') {
     if (!code.value) code.value = data.draft.code || '';
     if (!question.value) question.value = data.draft.body || '';

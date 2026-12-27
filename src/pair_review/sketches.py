@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,7 +24,32 @@ def _path(root: Path, identifier: str, suffix: str = ".json") -> Path:
     return core.safe(root, f".pair-review/sketches/{identifier}{suffix}", True)
 
 
-def create(root: Path, title: str, prompt: str, session: str | None, agent: str) -> dict:
+def source_path(root: Path, relative: str) -> Path:
+    path = core.safe(root, relative)
+    if not path.is_file():
+        raise ValueError(f"Sketch source file not found: {relative}")
+    return path
+
+
+def _source(root: Path, spec: str) -> dict:
+    match = re.fullmatch(r"([^:\r\n]+):([1-9][0-9]*)(?:-([1-9][0-9]*))?", spec)
+    if not match:
+        raise ValueError("Expected --source PATH:LINE or PATH:START-END (1-based)")
+    relative, first, last = match.groups()
+    start, end = int(first), int(last or first)
+    if end < start:
+        raise ValueError(f"Reversed sketch source range: {spec}")
+    path = source_path(root, relative)
+    # Match the editor's one empty line for a new or newline-terminated file.
+    with path.open(encoding="utf-8") as stream:
+        for _ in range(end - 1):
+            if not stream.readline().endswith("\n"):
+                raise ValueError(f"Sketch source range exceeds file length: {spec}")
+    return {"path": relative, "startLine": start, "endLine": end}
+
+
+def create(root: Path, title: str, prompt: str, session: str | None, agent: str,
+           *, sources: list[str] | None = None, language: str | None = None) -> dict:
     identifier = str(uuid.uuid4())
     session = session if session is not None else f"session-{uuid.uuid4().hex[:12]}"
     topic = topics.topic_for(session, identifier)
@@ -31,12 +57,15 @@ def create(root: Path, title: str, prompt: str, session: str | None, agent: str)
         "id": identifier, "sessionId": session, "topic": topic,
         "title": _text(title, "Title", 512), "prompt": _text(prompt, "Prompt", 20_000),
         "agent": _text(agent, "Agent", 128), "createdAt": core._now(),
+        "sources": [_source(root, item) for item in sources or []],
+        "language": _text(language, "Language", 100).strip() if language is not None else None,
     }
     path = _path(root, identifier)
     # Register before the file watcher can open the panel.
     topics.register(root, topic, session, identifier, identifier)
     core.json_write(path, request)
-    return {"id": identifier, "sessionId": session, "topic": topic, "topicCursor": "0", "file": str(path)}
+    return {"id": identifier, "sessionId": session, "topic": topic, "topicCursor": "0", "file": str(path),
+            "sources": request["sources"], "language": request["language"]}
 
 
 def state(root: Path, identifier: str, session: str | None = None) -> dict:
@@ -44,6 +73,15 @@ def state(root: Path, identifier: str, session: str | None = None) -> dict:
     fields = ("sessionId", "title", "prompt", "agent", "createdAt", "id", "topic")
     if not isinstance(request, dict) or not all(isinstance(request.get(key), str) for key in fields):
         raise ValueError("Invalid sketch metadata")
+    # Sketches created before source navigation have no location or language fields.
+    sources = request.setdefault("sources", [])
+    if not isinstance(sources, list) or not isinstance(request.get("language"), (str, type(None))):
+        raise ValueError("Invalid sketch context")
+    for source in sources:
+        if (not isinstance(source, dict) or not isinstance(source.get("path"), str)
+                or type(source.get("startLine")) is not int or type(source.get("endLine")) is not int
+                or not 1 <= source["startLine"] <= source["endLine"]):
+            raise ValueError("Invalid sketch source")
     topic = topics.topic_for(request["sessionId"], identifier)
     meta = topics.resolve(root, topic, session)
     if request["id"] != identifier or request["topic"] != topic or meta["proposal"] != identifier:

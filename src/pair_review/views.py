@@ -4,14 +4,16 @@ import html
 import json
 import secrets
 from importlib import resources
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from pygments import lex
-from pygments.lexers import TextLexer, get_lexer_for_filename
+from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
 from pygments.token import Comment, Keyword, Name, Number, Operator, String, Token
+from pygments.util import ClassNotFound
 
-from .core import split_lines
+from .core import LIMIT, split_lines
 
 
 def escape(value: Any) -> str:
@@ -50,6 +52,22 @@ def _token_class(token_type: Any) -> str | None:
     if token_type in Token.Literal:
         return "hljs-literal"
     return None
+
+
+def sketch_syntax(text: str, language_id: str | None, filename: str) -> dict[str, Any]:
+    """Color drafts locally without changing their whitespace or publishing them."""
+    aliases = {"typescriptreact": "tsx", "javascriptreact": "jsx", "shellscript": "bash",
+               "c#": "csharp", "plaintext": "text", "objective-cpp": "objcpp"}
+    name = (language_id or "").lower()
+    try:
+        lexer = get_lexer_by_name(aliases.get(name, name), stripnl=False, ensurenl=False) if name else _lexer(filename)
+    except ClassNotFound:
+        lexer = _lexer(filename)
+    tokens = []
+    if text and len(text.encode("utf-8")) <= LIMIT and not isinstance(lexer, TextLexer):
+        for css, run in groupby(lex(text, lexer), key=lambda token: _token_class(token[0])):
+            tokens.append([css, "".join(value for _, value in run)])
+    return {"language": lexer.name, "tokens": tokens}
 
 
 def highlight_lines(text: str, path: str) -> list[str]:
@@ -188,13 +206,18 @@ def render_sketch(sketch: dict[str, Any]) -> str:
 <header><div class="kicker">PAIR SKETCH</div><span id="status"></span></header>
 <h1>{escape(sketch["title"])}</h1>
 <p id="prompt">{escape(sketch["prompt"])}</p>
+<nav id="sources" aria-label="Change locations" hidden></nav>
 <main>
   <section aria-labelledby="code-label">
-    <div class="bar"><label id="code-label" for="code">Your sketch</label><small id="count"></small></div>
+    <div class="bar"><label id="code-label" for="code">Your sketch</label>
+      <small><span id="language"></span> · <span id="count"></span></small></div>
     <div class="editor">
       <pre id="numbers" aria-hidden="true"></pre>
-      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"
-        placeholder="Sketch the classes, functions or steps in your own style.&#10;Pseudocode and unfinished syntax are welcome."></textarea>
+      <div class="canvas">
+        <pre id="syntax" aria-hidden="true"></pre>
+        <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"
+          placeholder="Sketch the classes, functions or steps in your own style.&#10;Pseudocode and unfinished syntax are welcome."></textarea>
+      </div>
     </div>
     <footer><small id="hint"></small><div class="buttons">
       <button id="cancel">Cancel</button><button class="primary" id="submit">Submit</button>

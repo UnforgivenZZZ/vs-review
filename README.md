@@ -1,4 +1,4 @@
-# Pair Review 0.5.0
+# Pair Review 0.5.1
 
 Two independent coding skills share a local Python CLI and one VS Code extension. Choose the skill for each task.
 
@@ -85,12 +85,13 @@ Restart Qwen Code. The extension exposes `vs-review:pair-review` and `vs-review:
 python3 scripts/package.py
 ```
 
-In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.5.0.vsix`. The agent and VS Code must open the same project root.
+In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.5.1.vsix`. The agent and VS Code must open the same project root.
 
 ## Pair Sketch usage
 
 Ask the agent to “Use pair-sketch to implement an LRU cache. Let me sketch the eviction logic first.” The agent reads the project, identifies the core decisions, then opens one empty sketch in VS Code. Write classes, functions, pseudocode or examples in your own style. Syntax and completeness are optional.
 
+- **Source locations** open the relevant files beside the sketch, with the primary section selected. Click any file and line label to jump back to that section. Live syntax highlighting follows the selected file’s VS Code language. The local Python bridge colors the draft without publishing it to the agent.
 - **Send question** sends just the question. Check **Include selection** or **Include sketch** to share code with it. Editing the sketch clears the attachment. Replies appear in Discussion.
 - **Submit** shares the full sketch with the agent. It starts implementation of this module only. The extension never executes your sketch. The agent explains how your design maps to the code before opening the next module.
 - **Cancel** ends the workflow and discards the current private draft. Earlier implementations and already published discussion stay in place.
@@ -100,7 +101,16 @@ The agent host must support background task completion notifications for automat
 
 ### Sketch CLI
 
-Run `pair-review sketch --title "Cache eviction" --prompt "How should a cache hit change eviction order?"` from the workspace. Optionally pass `--session` and `--agent`. Each sketch has a distinct topic and ID. The agent uses the returned fields in these commands.
+For existing code, give the agent the primary location first. Each `--source` specifies a workspace-relative path with a 1-based line or inclusive range. Repeat the option for additional files or sections. Substitute the actual paths and lines from your project.
+
+```bash
+pair-review sketch --title "Cache eviction" --prompt "How should a cache hit change eviction order?" \
+  --source src/cache.py:24-47 --source tests/test_cache.py:15
+```
+
+For a new file, use `pair-review sketch --title "Cache" --prompt "Sketch the cache interface" --language python`. The optional `--language` override accepts Pygments aliases and common VS Code language IDs. Unknown languages fall back to filename detection or plain text. Older sketches without context still open in plain text.
+
+Optionally pass `--session` and `--agent`. Each sketch has a distinct topic and ID. The agent uses the returned fields in these commands.
 
 ```bash
 pair-review subscribe "$topic" --session "$sessionId" --after "$topicCursor"

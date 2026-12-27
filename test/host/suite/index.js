@@ -57,9 +57,17 @@ async function run(){
  }finally{bridge.dispose()}
  assert.equal(fs.readFileSync(path.join(root,'a.txt'),'utf8'),'REVISED\ntwo\nthree\nfour\n');
  const resolved=await vscode.workspace.openTextDocument(uri('resolved'));assert.equal(resolved.getText(),'REVISED\ntwo\nthree\nfour\n');
- const sketch=python('import json; from pair_review import sketches; from pathlib import Path; print(json.dumps(sketches.create(Path.cwd(), "Cache algorithm", "Sketch the interface", "host", "agent")))');
+ const sourcePath=path.join(root,'cache.py');
+ fs.writeFileSync(sourcePath,'# Cache\nclass Cache:\n    def get(self, key):\n        pass\n');
+ const sketch=python('import json; from pair_review import sketches; from pathlib import Path; print(json.dumps(sketches.create(Path.cwd(), "Cache algorithm", "Sketch the interface", "host", "agent", sources=["cache.py:3-4","a.txt:2","cache.py:2"])))');
  const sketchTab=()=>vscode.window.tabGroups.all.flatMap(group=>group.tabs).find(tab=>tab.label==='Sketch: Cache algorithm');
  await waitFor(sketchTab,'installed extension did not auto-open Pair Sketch');
+ const primary=()=>vscode.window.visibleTextEditors.find(editor=>editor.document.uri.fsPath===sourcePath);
+ await waitFor(()=>primary()?.selection.start.line===2 && primary().selection.end.line===3,'did not select the primary sketch source range');
+ assert.equal(primary().document.languageId,'python');
+ assert.equal(primary().document.getText(primary().selection),'    def get(self, key):\n        pass');
+ assert.notEqual(primary().viewColumn,sketchTab().group.viewColumn);
+ assert.ok(vscode.window.tabGroups.all.flatMap(group=>group.tabs).some(tab=>tab.input?.uri?.fsPath===path.join(root,'a.txt')));
  assert.ok(sketch.id);
  assert.equal(fs.readFileSync(path.join(root,'a.txt'),'utf8'),'REVISED\ntwo\nthree\nfour\n');
  console.log('REAL_VSCODE_EXTENSION_HOST_ACCEPTANCE=PASS');
