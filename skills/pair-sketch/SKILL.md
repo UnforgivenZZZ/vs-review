@@ -11,10 +11,16 @@ Let the user design each core module in their own style. Work from the target pr
 
 Read the relevant code, tests and project instructions first. Record the original working changes so you can distinguish your work during final review. Explain briefly which decisions matter, in dependency order. Choose one coherent algorithm or interface at a time. Group mechanical wiring with its module. Do not implement the task in advance, prepare a full candidate, or have another agent do so.
 
-Open **one** sketch before changing source or tests. Use the actual module name, its inputs, expected behavior, existing constraints and one useful edge case. Ask for a rough class, function, data flow or pseudocode. Leave the solution open. For example:
+Open **one** sketch before changing source or tests. Use the actual module name, its inputs, expected behavior, existing constraints and one useful edge case. Ask for a rough class, function, data flow or pseudocode. Leave the solution open.
+
+For existing code, inspect the current source and pass `--source path/to/file:START-END` for each section this change will touch. Use exact workspace-relative paths and inclusive 1-based line numbers. Put the primary implementation first, then related sections. Repeat the flag for multiple files or multiple sections of one file. Recheck line numbers after each module. VS Code opens the files alongside the sketch and highlights the selected lines. The sketch follows the chosen source's language.
+
+For a new module without a file, pass `--language python` (substitute the actual implementation language). If integrating with existing code, include its real `--source` locations too. An explicit language overrides source detection. Never create placeholder files or invent line numbers to open the panel.
+
+Example for an existing cache module
 
 ```sh
-pair-review sketch --title "Cache eviction" --prompt "get and put share a capacity limit. Sketch how you keep track of recency. What happens when an existing key is updated at capacity?"
+pair-review sketch --title "Cache eviction" --source src/cache.py:24-47 --source tests/test_cache.py:15-22 --prompt "get and put share a capacity limit. Sketch how you keep track of recency. What happens when an existing key is updated at capacity?"
 ```
 
 If available, pass a stable `--session` ID. Otherwise reuse the generated `sessionId` for later modules. Keep the returned `id`, `topic` and `topicCursor`. Tell the user what to sketch. The extension opens a panel automatically. To reopen it, use **Pair Sketch: Open Sketch** in the VS Code command palette.

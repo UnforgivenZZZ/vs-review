@@ -428,3 +428,22 @@ def test_sketch_cli_bridge_discussion_and_submit(workspace: Path):
         assert not (workspace / ".pair-review" / "proposals").exists()
     finally:
         bridge.close()
+
+
+def test_sketch_cli_locations_and_new_file_language(workspace: Path):
+    source = workspace / "cache file.py"
+    source.write_text("# comment\nclass Cache:\n    pass\n", encoding="utf-8")
+    request = cli(workspace, "sketch", "--title", "Plan", "--prompt", "Sketch it",
+                  "--source", "cache file.py:2-3", "--source", "a.txt:1")
+    assert request.returncode == 0, request.stderr
+    created = json.loads(request.stdout)
+    expected = [
+        {"path": "cache file.py", "startLine": 2, "endLine": 3},
+        {"path": "a.txt", "startLine": 1, "endLine": 1},
+    ]
+    assert created["sources"] == expected
+    status = cli(workspace, "sketch-status", created["id"], "--session", created["sessionId"])
+    assert json.loads(status.stdout)["sources"] == expected
+    fresh = cli(workspace, "sketch", "--title", "New file", "--prompt", "Outline", "--language", "go")
+    assert json.loads(fresh.stdout)["language"] == "go"
+    assert json.loads(fresh.stdout)["sources"] == []

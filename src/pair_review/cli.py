@@ -51,6 +51,9 @@ def _parser() -> argparse.ArgumentParser:
     sketch = subcommands.add_parser("sketch", help="Ask the user to sketch one module in VS Code")
     sketch.add_argument("--title", required=True)
     sketch.add_argument("--prompt", required=True)
+    sketch.add_argument("--source", action="append", default=[], metavar="PATH:LINE[-END]",
+                        help="Open a project-relative source range (1-based, inclusive). Repeat for more locations, primary first.")
+    sketch.add_argument("--language", help="Syntax override, e.g. python or typescript. Use for new modules without a source.")
     sketch.add_argument("--session")
     sketch.add_argument("--agent")
 
@@ -121,7 +124,8 @@ def _parser() -> argparse.ArgumentParser:
 def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
     command = arguments.command
     if command == "sketch":
-        return sketches.create(workspace, arguments.title, arguments.prompt, arguments.session, _agent(arguments))
+        return sketches.create(workspace, arguments.title, arguments.prompt, arguments.session, _agent(arguments),
+                               sources=arguments.source, language=arguments.language)
     if command == "sketch-status":
         return sketches.state(workspace, arguments.id, arguments.session)
     if command == "sketch-reply":
