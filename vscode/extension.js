@@ -2,6 +2,7 @@
 const vscode=require('vscode');
 const path=require('node:path');
 const {PythonBridge}=require('./bridge');
+const {registerSketches}=require('./sketch');
 const {createInlineComments}=require('./inline-comments');
 
 function activate(context){
@@ -16,6 +17,7 @@ function activate(context){
  };
  if(vscode.workspace.isTrusted)for(const folder of vscode.workspace.workspaceFolders||[])bridgeFor(folder.uri.fsPath).start();
  context.subscriptions.push(output,{dispose(){for(const bridge of bridges.values())bridge.dispose();bridges.clear()}});
+ registerSketches(vscode,context,bridgeFor);
  const changed=new vscode.EventEmitter(),inlineChanged=new vscode.EventEmitter(),inlineSubmitted=new vscode.EventEmitter();
  context.subscriptions.push(changed,inlineChanged,inlineSubmitted);
  const inline=vscode.comments?createInlineComments(vscode,context,{

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import core, topics
+from . import core, sketches, topics
 
 
 def _candidate(workspace: Path, candidate: str) -> Path:
@@ -47,6 +47,22 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pair-review", description="Pair Review agent CLI")
     parser.add_argument("--workspace", default=".", help="Workspace root (defaults to the current directory)")
     subcommands = parser.add_subparsers(dest="command", required=True)
+
+    sketch = subcommands.add_parser("sketch", help="Ask the user to sketch one module in VS Code")
+    sketch.add_argument("--title", required=True)
+    sketch.add_argument("--prompt", required=True)
+    sketch.add_argument("--session")
+    sketch.add_argument("--agent")
+
+    status = subcommands.add_parser("sketch-status", help="Read a sketch and its published discussion")
+    status.add_argument("id")
+    status.add_argument("--session", required=True)
+
+    answer = subcommands.add_parser("sketch-reply", help="Answer a published sketch question")
+    answer.add_argument("id")
+    answer.add_argument("--session", required=True)
+    answer.add_argument("--question", required=True)
+    _add_body(answer)
 
     propose = subcommands.add_parser("propose", help="Create a single-file proposal without modifying the source")
     propose.add_argument("--target", required=True, help="Project-relative target source path")
@@ -104,6 +120,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def _dispatch(arguments: argparse.Namespace, workspace: Path) -> Any:
     command = arguments.command
+    if command == "sketch":
+        return sketches.create(workspace, arguments.title, arguments.prompt, arguments.session, _agent(arguments))
+    if command == "sketch-status":
+        return sketches.state(workspace, arguments.id, arguments.session)
+    if command == "sketch-reply":
+        return sketches.reply(workspace, arguments.id, arguments.session, arguments.question, _body(arguments))
     if command == "propose":
         candidate = _candidate(workspace, arguments.candidate)
         after = core.read_text(candidate)

@@ -174,3 +174,42 @@ def render_html(
         '<div class="file-body">' + "".join(changes) + '</div></main>'
         f'<script nonce="{nonce}">const initial={initial};{client}</script></body></html>'
     )
+
+
+def render_sketch(sketch: dict[str, Any]) -> str:
+    nonce = secrets.token_urlsafe(18)
+    initial = json.dumps(sketch).replace("<", "\\u003c")
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style nonce="{nonce}">{_media("sketch.css")}</style></head>
+<body>
+<header><div class="kicker">PAIR SKETCH</div><span id="status"></span></header>
+<h1>{escape(sketch["title"])}</h1>
+<p id="prompt">{escape(sketch["prompt"])}</p>
+<main>
+  <section aria-labelledby="code-label">
+    <div class="bar"><label id="code-label" for="code">Your sketch</label><small id="count"></small></div>
+    <div class="editor">
+      <pre id="numbers" aria-hidden="true"></pre>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"
+        placeholder="Sketch the classes, functions or steps in your own style.&#10;Pseudocode and unfinished syntax are welcome."></textarea>
+    </div>
+    <footer><small id="hint"></small><div class="buttons">
+      <button id="cancel">Cancel</button><button class="primary" id="submit">Submit</button>
+    </div></footer>
+  </section>
+  <section aria-labelledby="chat-label">
+    <div class="bar"><span id="chat-label">Discussion</span><small>{escape(sketch["agent"])}</small></div>
+    <div id="messages" role="log" aria-live="polite"></div>
+    <div id="composer">
+      <textarea id="question" rows="3" placeholder="Ask about a decision or edge case…" aria-label="Question"></textarea>
+      <div class="buttons"><label><input type="checkbox" id="attach"> <span id="scope">Include sketch</span></label>
+      <button id="ask" class="primary">Send question</button></div>
+    </div>
+  </section>
+</main>
+<p role="alert" id="error"></p>
+<script nonce="{nonce}">const initial={initial};{_media("sketch.js")}</script>
+</body></html>"""

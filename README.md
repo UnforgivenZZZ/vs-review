@@ -1,6 +1,15 @@
-# Pair Review 0.4.0
+# Pair Review 0.5.0
 
-A local-first reimplementation of Pair Review 0.4.0 using **Agent Skill + Python CLI + a thin VS Code host**. Agents submit complete candidate files and read published feedback through the local `pair-review` CLI, while reviewers inspect full diffs, discuss individual lines, draft Approve/Reject decisions, and apply changes through Submit in the current VS Code window. No MCP server is required. Pair Review publishes feedback events to a local topic; each agent starts its own background monitor for the topic using its harness's background-task facility.
+Two independent coding skills share a local Python CLI and one VS Code extension. Choose the skill for each task.
+
+| Skill | Who starts the design? | When does code change? |
+| --- | --- | --- |
+| [pair-sketch](skills/pair-sketch/SKILL.md) | You sketch one core module at a time and discuss it with your agent. | After you submit that module, the agent implements it in the workspace. Two subagents test and review the completed task. |
+| [pair-review](skills/pair-review/SKILL.md) | The agent prepares complete candidate files. | The review engine applies approved hunks when you submit your decisions. |
+
+### Pair Review workflow
+
+Agents submit complete candidate files and read published feedback through the local `pair-review` CLI, while reviewers inspect full diffs, discuss individual lines, draft Approve/Reject decisions, and apply changes through Submit in the current VS Code window. No MCP server is required. Pair Review publishes feedback events to a local topic; each agent starts its own background monitor for the topic using its harness's background-task facility.
 
 ## Architecture
 
@@ -27,7 +36,7 @@ VS Code thin host ── JSON-lines ── Python review bridge
 
 All review rules and file writes live in the Python code under `src/pair_review/`. The `vscode/` directory only adapts VS Code APIs. An embedded window and native Comments API require a JavaScript host, but that host does not contain a second review engine.
 
-The CLI only exposes agent operations: `propose`, `revise`, `feedback`, `progress`, `clear-progress`, `reply`, `reply-thread`, and `subscribe`. Approve, Reject, Submit, and draft modification exist only in the VS Code review UI; agents cannot approve their own changes through the CLI.
+The proposal review commands are `propose`, `revise`, `feedback`, `progress`, `clear-progress`, `reply`, `reply-thread`, and `subscribe`. Approve, Reject, Submit, and draft modification exist only in the VS Code review UI; agents cannot approve their own changes through the CLI.
 
 ## Features
 
@@ -68,7 +77,7 @@ For Qwen Code:
 qwen extensions link "/absolute/path/vs-review"
 ```
 
-Restart Qwen Code. The Skill is registered as `vs-review:pair-review`. For OpenCode, Claude Code, Codex CLI, or another agent, copy `skills/pair-review/SKILL.md` to that agent's Skill location. Start the agent and VS Code in the same target project root.
+Restart Qwen Code. The extension exposes `vs-review:pair-review` and `vs-review:pair-sketch`. For OpenCode, Claude Code, Codex CLI, or another agent, copy only the desired folder(s) from `skills/` to the agent's skills directory. For example, to install just Pair Sketch for Codex, copy `skills/pair-sketch/` into `~/.codex/skills/pair-sketch/`. Start the agent and VS Code in the same target project root.
 
 ### 3. Install the thin VS Code host
 
@@ -76,9 +85,32 @@ Restart Qwen Code. The Skill is registered as `vs-review:pair-review`. For OpenC
 python3 scripts/package.py
 ```
 
-In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.4.0.vsix`. The agent and VS Code must open the same project root.
+In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.5.0.vsix`. The agent and VS Code must open the same project root.
 
-## Usage
+## Pair Sketch usage
+
+Ask the agent to “Use pair-sketch to implement an LRU cache. Let me sketch the eviction logic first.” The agent reads the project, identifies the core decisions, then opens one empty sketch in VS Code. Write classes, functions, pseudocode or examples in your own style. Syntax and completeness are optional.
+
+- **Send question** sends just the question. Check **Include selection** or **Include sketch** to share code with it. Editing the sketch clears the attachment. Replies appear in Discussion.
+- **Submit** shares the full sketch with the agent. It starts implementation of this module only. The extension never executes your sketch. The agent explains how your design maps to the code before opening the next module.
+- **Cancel** ends the workflow and discards the current private draft. Earlier implementations and already published discussion stay in place.
+- Closing the tab leaves the sketch open. Unsent drafts stay in VS Code workspace storage. Reopen via **Pair Sketch: Open Sketch**. Published sketches and questions are local to the project under `.pair-review/topics/`, with requests and replies in `.pair-review/sketches/`. Keep `.pair-review/` out of version control.
+
+The agent host must support background task completion notifications for automatic replies and subagents for independent final checks. The skill instructs the agent to launch one test runner and one PR-style reviewer in parallel, wait for both, and report results and unresolved findings. The extension itself does not launch models. Without wake-up support, resume the agent manually to read published state. Without delegation, the agent should disclose the limitation and run local checks.
+
+### Sketch CLI
+
+Run `pair-review sketch --title "Cache eviction" --prompt "How should a cache hit change eviction order?"` from the workspace. Optionally pass `--session` and `--agent`. Each sketch has a distinct topic and ID. The agent uses the returned fields in these commands.
+
+```bash
+pair-review subscribe "$topic" --session "$sessionId" --after "$topicCursor"
+pair-review sketch-reply "$id" --session "$sessionId" --question "$questionId" --body "A cache hit makes that key the most recently used."
+pair-review sketch-status "$id" --session "$sessionId"
+```
+
+The monitor returns `sketch-question`, `sketch-submitted` (with `sketch`), or `sketch-cancelled` in `kind`. New questions arrive in `comments` with an optional `quotedCode`. After answering, resume from the cursor of the last consumed event. Replies do not wake the monitor. Only the VS Code UI exposes Submit and Cancel. A sketch accepts up to 1 MiB of nonempty UTF-8 text.
+
+## Pair Review usage
 
 Ask the agent directly:
 
@@ -149,7 +181,7 @@ Events contain only the new decisions and published comments for that review act
 
 `feedback <proposal_id> --since <topicCursor>` returns the same incremental `decisions`/`comments` shape by aggregating topic events after the cursor, without full comment history. `topicCursor` is the ID of the latest topic event (`"0"` if none). It is returned by `propose`, `revise`, `feedback`, and `subscribe`; using it instead of `revision` avoids replaying an old feedback event after `revise` changes the feedback revision.
 
-Pair Review does not spawn or resume agent processes and ships no per-agent wake adapters. The **agent's Skill** instructs it to start `pair-review subscribe` as a background task using its own harness's background execution feature (the mode that notifies/wakes the session when the task exits), then end its turn. When the task completes, the harness wakes the same session, the agent calls `pair-review feedback <proposal_id>`, handles the published feedback, and starts a new monitor with the new `topicCursor`. Agents that cannot run background tasks with completion wake-up need their own adaptation; Pair Review does not provide a built-in fallback.
+Pair Review does not spawn or resume agent processes and ships no per-agent wake adapters. The **agent's Skill** instructs it to start `pair-review subscribe` as a background task using its own harness's background execution feature (the mode that notifies/wakes the session when the task exits), then end its turn. When the task completes, the harness wakes the same session, the agent handles the incremental feedback in the monitor output, and starts a new monitor with the new `topicCursor`. Agents that cannot run background tasks with completion wake-up need their own adaptation; Pair Review does not provide a built-in fallback.
 
 ## Data and boundaries
 

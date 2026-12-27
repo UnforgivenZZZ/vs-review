@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pair Sketch"
+  short_description: "Sketch each core module in VS Code before AI implements it"
+  default_prompt: "Use $pair-sketch to let me design each core module in VS Code before you implement it."

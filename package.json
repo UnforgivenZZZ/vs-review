@@ -2,7 +2,7 @@
   "name": "pair-review-mcp",
   "displayName": "Pair Review",
   "description": "Review terminal agent proposals through a local Python review engine.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "local-pair-review",
   "license": "MIT",
   "engines": {
@@ -19,6 +19,7 @@
   },
   "contributes": {
     "commands": [
+      {"command": "pairReview.openSketch", "title": "Pair Sketch: Open Sketch"},
       {"command": "pairReview.open", "title": "Pair Review: Open Proposal"},
       {"command": "pairReview.addInlineDraft", "title": "Add to review", "enablement": "!commentIsEmpty"},
       {"command": "pairReview.submitInlineThread", "title": "Submit this thread"},
@@ -87,7 +88,7 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "test:host": "node test/host/runTests.js",
-    "check": "node --check vscode/extension.js && node --check vscode/bridge.js && node --check vscode/inline-comments.js && node --check src/pair_review/media/review.js",
+    "check": "node --check vscode/extension.js && node --check vscode/sketch.js && node --check src/pair_review/media/sketch.js && node --check vscode/bridge.js && node --check vscode/inline-comments.js && node --check src/pair_review/media/review.js",
     "package": "python3 scripts/package.py"
   },
   "devDependencies": {

@@ -116,6 +116,7 @@ def publish(
     kind: str = "feedback",
     decisions: list[dict[str, Any]] | None = None,
     comments: list[dict[str, Any]] | None = None,
+    sketch: str | None = None,
 ) -> dict[str, Any]:
     meta = resolve(root, topic, session)
     if meta["reviewId"] != review or meta["proposal"] != proposal:
@@ -134,6 +135,8 @@ def publish(
         "comments": list(comments or []),
         "at": _now(),
     }
+    if sketch is not None:
+        event["sketch"] = sketch
     path = topic_path(root, topic)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as stream:
@@ -145,7 +148,7 @@ def _events(root: str | Path, topic: str, meta: dict[str, Any] | None = None) ->
     meta = meta or resolve(root, topic)
     path = topic_path(root, topic)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except FileNotFoundError:
         return []
     events: list[dict[str, Any]] = []
@@ -167,7 +170,7 @@ def _events(root: str | Path, topic: str, meta: dict[str, Any] | None = None) ->
 def latest(root: str | Path, topic: str) -> dict[str, Any] | None:
     path = topic_path(root, topic)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except FileNotFoundError:
         return None
     for line in reversed(lines):
@@ -196,13 +199,16 @@ def cursor(root: str | Path, topic: str) -> str:
     return str(event.get("id")) if event is not None and event.get("id") else "0"
 
 
-def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
+def aggregate(events: list[dict[str, Any]], proposal_revision: int | None = None) -> dict[str, Any]:
+    # A revision reuses hunk IDs. Keep discussion history, but only current decisions.
+    if proposal_revision is None and events:
+        proposal_revision = events[-1].get("proposalRevision")
     decisions: dict[str, str] = {}
     comments: list[dict[str, Any]] = []
     seen: set[str] = set()
     for event in events:
         raw_decisions = event.get("decisions")
-        if isinstance(raw_decisions, list):
+        if event.get("proposalRevision") == proposal_revision and isinstance(raw_decisions, list):
             for item in raw_decisions:
                 if isinstance(item, dict) and isinstance(item.get("hunk"), str):
                     decisions[item["hunk"]] = item.get("status") if item.get("status") in ("accepted", "rejected", "pending") else "pending"
@@ -265,7 +271,6 @@ def subscribe(
         if deadline is not None and clock() >= deadline:
             raise TimeoutError("Timed out waiting for topic update")
         sleep(poll)
-    collected: list[dict[str, Any]] = [first]
     last_id = str(first.get("id"))
     quiet_since = clock()
     while settle > 0:
@@ -278,11 +283,15 @@ def subscribe(
             if not _matches(event, meta):
                 raise ValueError("Topic event does not belong to this subscriber")
             if str(event.get("id")) != last_id:
-                collected.append(event)
                 last_id = str(event.get("id"))
                 quiet_since = clock()
         if deadline is not None and clock() >= deadline:
             raise TimeoutError("Timed out waiting for topic update")
+    # Several questions or review actions may arrive between two observations.
+    # Read the entire interval once and advance only to the last delivered event.
+    collected = events_after(root, topic, baseline)
+    if not collected:
+        raise ValueError("Topic changed while collecting events")
     changes = aggregate(collected)
     latest_event = collected[-1]
     return {

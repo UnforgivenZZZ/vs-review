@@ -57,6 +57,11 @@ async function run(){
  }finally{bridge.dispose()}
  assert.equal(fs.readFileSync(path.join(root,'a.txt'),'utf8'),'REVISED\ntwo\nthree\nfour\n');
  const resolved=await vscode.workspace.openTextDocument(uri('resolved'));assert.equal(resolved.getText(),'REVISED\ntwo\nthree\nfour\n');
+ const sketch=python('import json; from pair_review import sketches; from pathlib import Path; print(json.dumps(sketches.create(Path.cwd(), "Cache algorithm", "Sketch the interface", "host", "agent")))');
+ const sketchTab=()=>vscode.window.tabGroups.all.flatMap(group=>group.tabs).find(tab=>tab.label==='Sketch: Cache algorithm');
+ await waitFor(sketchTab,'installed extension did not auto-open Pair Sketch');
+ assert.ok(sketch.id);
+ assert.equal(fs.readFileSync(path.join(root,'a.txt'),'utf8'),'REVISED\ntwo\nthree\nfour\n');
  console.log('REAL_VSCODE_EXTENSION_HOST_ACCEPTANCE=PASS');
 }
 module.exports={run};

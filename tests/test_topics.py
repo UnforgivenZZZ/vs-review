@@ -100,3 +100,18 @@ def test_revise_keeps_session_review_topic_and_publishes_only_there(workspace: P
     assert event["sessionId"] == "as1"
     assert event["reviewId"] == "cr1"
     assert event["proposalRevision"] == 2
+
+
+def test_subscribe_catches_up_without_reusing_decisions_across_revisions(workspace: Path):
+    proposal = core.submit(workspace, "a.txt", "first", session="session")
+    identifier = proposal["id"]
+    core.draft(workspace, identifier, "h1", {"decision": "accepted", "body": "First revision"})
+    core.submit_review(workspace, identifier)
+    core.revise(workspace, identifier, "second")
+    assert core.feedback(workspace, identifier, since="0")["decisions"] == []
+    core.draft(workspace, identifier, "h1", {"body": "Second revision"})
+    core.send_draft_comment(workspace, identifier, "h1")
+    event = topics.subscribe(workspace, proposal["topic"], "session", after="0", timeout=1)
+    assert event["proposalRevision"] == 2
+    assert event["decisions"] == []
+    assert [item["proposalRevision"] for item in event["comments"]] == [1, 2]
