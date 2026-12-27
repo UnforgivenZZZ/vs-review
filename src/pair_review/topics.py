@@ -117,6 +117,7 @@ def publish(
     decisions: list[dict[str, Any]] | None = None,
     comments: list[dict[str, Any]] | None = None,
     sketch: str | None = None,
+    target: str | None = None,
 ) -> dict[str, Any]:
     meta = resolve(root, topic, session)
     if meta["reviewId"] != review or meta["proposal"] != proposal:
@@ -135,6 +136,8 @@ def publish(
         "comments": list(comments or []),
         "at": _now(),
     }
+    if target:
+        event["target"] = target
     if sketch is not None:
         event["sketch"] = sketch
     path = topic_path(root, topic)

@@ -37,25 +37,36 @@ function setup(t, context = {}) {
   return {get, input, receive, sent};
 }
 
-test('source links jump by index and changing language keeps the draft intact', async t => {
-  const sources = [
-    {path: 'src/cache.py', startLine: 3, endLine: 4},
-    {path: 'db/cache.sql', startLine: 2, endLine: 2}
+test('annotated source opens in place and navigation follows markers after edits', t => {
+  const marks = [
+    {startLine: 1, endLine: 1, marker: '# BEGIN SKETCH 1', hint: 'Design class'},
+    {startLine: 3, endLine: 4, marker: '  # BEGIN SKETCH 2', hint: 'Add behavior'}
   ];
-  const {get, input, receive, sent} = setup(t, {sources});
-  assert.equal(get('sources').hidden, false);
-  const [python, sql] = get('sources').children;
-  assert.equal(python.textContent, 'src/cache.py:3–4');
-  assert.equal(sql.textContent, 'db/cache.sql:2');
-  input('code', 'class A');
-  sql.click();
-  assert.deepEqual(sent.at(-1), {type: 'source', index: 1});
-  receive({type: 'location', index: 1});
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(sql.getAttribute('aria-pressed'), 'true');
-  assert.equal(sent.at(-1).type, 'syntax');
-  assert.equal(sent.at(-1).code, 'class A');
-  assert.equal(get('code').value, 'class A');
+  const template = '# BEGIN SKETCH 1\nclass A:\n# END SKETCH 1\n\n  # BEGIN SKETCH 2\n  def get(self):\n    pass\n  # END SKETCH 2';
+  const {get, input, receive, sent} = setup(t, {marks, template, target: 'cache.py'});
+  receive({type: 'restore'});
+  assert.equal(get('code').value, template);
+  assert.equal(get('code').selectionStart, template.indexOf('class A'));
+  assert.equal(get('submit').disabled, true);
+  const [first, second] = get('sources').children;
+  assert.equal(first.textContent, 'L1');
+  assert.equal(second.textContent, 'L3–4');
+  const changed = template.replace('class A:', 'class A:\n  enabled = True');
+  input('code', changed);
+  second.click();
+  assert.equal(get('task').textContent, 'Add behavior');
+  assert.equal(get('code').selectionStart, changed.indexOf('def get'));
+  assert.equal(get('submit').disabled, false);
+  assert.ok(!sent.some(m => m.type === 'source'));
+  get('submit').click();
+  assert.equal(sent.at(-1).code, changed);
+});
+
+test('restored drafts take priority over a generated snapshot, including a cleared draft', t => {
+  const {get, receive} = setup(t, {template: 'initial source'});
+  receive({type: 'restore', draft: {code: '', body: 'pending question'}});
+  assert.equal(get('code').value, '');
+  assert.equal(get('question').value, 'pending question');
 });
 
 test('live syntax preserves selection and ignores stale or lossy token responses', async t => {
@@ -154,11 +165,13 @@ test('one unreadable record cannot hide other sketches in the picker', async () 
   let command, choices, warning;
   const vscode = {
     workspace: {
+      isTrusted: true,
       createFileSystemWatcher: () => ({onDidCreate() {}}),
       findFiles: async () => files,
       getWorkspaceFolder: () => folder
     },
     window: {
+      registerCustomEditorProvider() {},
       showQuickPick: async items => { choices = items; },
       showWarningMessage: message => { warning = message; },
       showErrorMessage: assert.fail
@@ -173,71 +186,56 @@ test('one unreadable record cannot hide other sketches in the picker', async () 
   }));
   await command();
   assert.equal(choices.length, 1);
-  assert.equal(choices[0].uri, files[1]);
+  assert.equal(choices[0].id, 'good');
   assert.match(warning, /1 unreadable/);
 });
-
-test('VS Code language drives the local lexer unless explicitly overridden', async () => {
+test('custom editors keep drafts, languages and discussion actions scoped to their file', async () => {
   const {registerSketches} = require('../vscode/sketch');
-  for (const override of [null, 'rust']) {
-    let onCreate, receive;
-    const opened = [], requests = [];
-    const folder = {uri: {fsPath: '/workspace'}};
+  let provider;
+  const storage = new Map(), requests = [];
+  const folder = {uri: {fsPath: '/workspace'}};
+  const vscode = {
+    RelativePattern: class {},
+    workspace: {
+      isTrusted: true, getWorkspaceFolder: () => folder,
+      createFileSystemWatcher: () => ({onDidCreate() {}, onDidChange() {}, dispose() {}})
+    },
+    window: {
+      showErrorMessage: assert.fail,
+      registerCustomEditorProvider(type, implementation) { provider = implementation; }
+    },
+    commands: {registerCommand() {}}
+  };
+  const bridge = {async request(method, params) {
+    requests.push({method, ...params});
+    if (method === 'loadSketch') return {title: 'Task', target: params.id, filename: params.id + '.sketch'};
+    if (method === 'sketchSyntax') return {tokens: []};
+    return {status: params.action === 'cancel' ? 'cancelled' : 'open'};
+  }};
+  const workspaceState = {get: key => storage.get(key), update: async (key, value) => storage.set(key, value)};
+  registerSketches(vscode, {subscriptions: [], workspaceState}, () => bridge);
+  async function open(id) {
+    let receive;
+    const uri = {fsPath: '/workspace/.pair-review/sketches/' + id + '/' + id + '.sketch',
+      toString() { return this.fsPath; }};
+    const received = [];
     const panel = {
-      viewColumn: 1,
       onDidChangeViewState() {}, onDidDispose() {},
-      webview: {onDidReceiveMessage(fn) { receive = fn; }, postMessage() {}}
+      webview: {onDidReceiveMessage(fn) { receive = fn; }, postMessage(m) { received.push(m); }}
     };
-    const vscode = {
-      ViewColumn: {Active: -1}, TextEditorRevealType: {InCenter: 0},
-      Uri: {joinPath: (root, file) => root.fsPath + '/' + file},
-      Range: class { constructor(start, end) { this.start = start; this.end = end; } },
-      RelativePattern: class {},
-      workspace: {
-        isTrusted: true, getWorkspaceFolder: () => folder,
-        getConfiguration: () => ({get: () => true}),
-        createFileSystemWatcher: () => ({
-          onDidCreate(fn) { onCreate ??= fn; }, onDidChange() {}, dispose() {}
-        }),
-        openTextDocument: async uri => ({
-          uri, languageId: uri.endsWith('py') ? 'python' : 'typescriptreact', lineCount: 20,
-          lineAt: line => ({range: {start: line, end: line}})
-        })
-      },
-      window: {
-        showErrorMessage: assert.fail,
-        createWebviewPanel: () => panel,
-        showTextDocument: async (doc, options) => {
-          opened.push([doc.uri, options.selection.start, options.selection.end, options.viewColumn]);
-          return {revealRange() {}};
-        }
-      },
-      commands: {registerCommand() {}}
-    };
-    const sources = [
-      {path: 'a.py', startLine: 3, endLine: 5},
-      {path: 'b.tsx', startLine: 10, endLine: 10},
-      {path: 'a.py', startLine: 15, endLine: 16}
-    ];
-    const bridge = {async request(method, params) {
-      if (method === 'loadSketch') return {sources, title: 'Test', language: override, topic: 'test', html: ''};
-      if (method === 'sketchState') return {status: 'open'};
-      if (method === 'sketchSyntax') { requests.push(params); return {tokens: []}; }
-      assert.equal(method, 'sketchSource');
-    }};
-    registerSketches(vscode, {subscriptions: [], workspaceState: {get() {}}}, () => bridge);
-    await onCreate({fsPath: '/workspace/.pair-review/sketches/id.json'});
+    await provider.resolveCustomEditor({uri}, panel);
     await receive({type: 'ready'});
-    assert.deepEqual(opened, [['/workspace/b.tsx', 9, 9, 2], ['/workspace/a.py', 2, 4, 2]]);
-    await receive({type: 'syntax', code: 'test'});
-    assert.equal(requests[0].language, override || 'python');
-    await receive({type: 'source', index: 1, path: 'ignored.py'});
-    await receive({type: 'syntax', code: 'test'});
-    assert.equal(requests[1].language, override || 'typescriptreact');
-    assert.equal(requests[1].filename, 'b.tsx');
-    await receive({type: 'source', index: 2});
-    assert.deepEqual(opened.at(-1), ['/workspace/a.py', 14, 15, 2]);
-    await receive({type: 'source', index: 3});
-    assert.equal(opened.length, 4);
+    return {receive, received};
   }
+  const a = await open('cache.py'), b = await open('ui.tsx');
+  await a.receive({type: 'draft', body: 'A?', code: 'draft A'});
+  await b.receive({type: 'draft', body: 'B?', code: 'draft B'});
+  await a.receive({type: 'action', action: 'ask', body: 'hello', id: 'ui.tsx'});
+  assert.equal(requests.at(-1).id, 'cache.py');
+  assert.equal(b.received.length, 2);
+  await b.receive({type: 'syntax', code: 'abc'});
+  assert.equal(requests.at(-1).filename, 'ui.tsx');
+  await a.receive({type: 'action', action: 'cancel'});
+  assert.equal((await open('cache.py')).received[0].draft, undefined);
+  assert.deepEqual((await open('ui.tsx')).received[0].draft, {body: 'B?', code: 'draft B'});
 });

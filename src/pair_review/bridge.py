@@ -34,17 +34,18 @@ class ReviewBridge:
         proposal_id = params.get("id", "")
         if method == "loadSketch":
             sketch = sketches.state(self.root, proposal_id)
-            return {"title": sketch["title"], "topic": sketch["topic"], "html": render_sketch(sketch),
-                    "sources": sketch["sources"], "language": sketch.get("language")}
-        if method == "sketchSource":
-            # Recheck the path on each jump. Files may move after the sketch opens.
-            sketches.source_path(self.root, params["path"])
-            return True
+            sketch["template"] = sketches.template(self.root, sketch)
+            filename = sketches.snapshot_path(self.root, proposal_id, sketch["target"]).name if "templateHash" in sketch else None
+            return {"title": sketch["title"], "topic": sketch["topic"], "html": render_sketch(sketch), "filename": filename,
+                    "target": sketch.get("target", ""), "sources": sketch["sources"], "language": sketch.get("language")}
         if method == "sketchSyntax":
             return sketch_syntax(params["code"], params.get("language"), params.get("filename", ""))
         if method == "sketchSummary":
             sketch = sketches.state(self.root, proposal_id)
-            return {field: sketch[field] for field in ("title", "status", "createdAt")}
+            summary = {field: sketch.get(field) for field in ("title", "status", "createdAt", "target", "group")}
+            if "templateHash" in sketch:
+                summary["filename"] = sketches.snapshot_path(self.root, proposal_id, sketch["target"]).name
+            return summary
         if method == "sketchState":
             return sketches.state(self.root, proposal_id)
         if method == "sketchAction":

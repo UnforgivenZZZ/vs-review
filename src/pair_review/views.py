@@ -54,8 +54,7 @@ def _token_class(token_type: Any) -> str | None:
     return None
 
 
-def sketch_syntax(text: str, language_id: str | None, filename: str) -> dict[str, Any]:
-    """Color drafts locally without changing their whitespace or publishing them."""
+def sketch_lexer(language_id: str | None, filename: str):
     aliases = {"typescriptreact": "tsx", "javascriptreact": "jsx", "shellscript": "bash",
                "c#": "csharp", "plaintext": "text", "objective-cpp": "objcpp"}
     name = (language_id or "").lower()
@@ -63,6 +62,12 @@ def sketch_syntax(text: str, language_id: str | None, filename: str) -> dict[str
         lexer = get_lexer_by_name(aliases.get(name, name), stripnl=False, ensurenl=False) if name else _lexer(filename)
     except ClassNotFound:
         lexer = _lexer(filename)
+    return lexer
+
+
+def sketch_syntax(text: str, language_id: str | None, filename: str) -> dict[str, Any]:
+    """Color drafts locally without changing their whitespace or publishing them."""
+    lexer = sketch_lexer(language_id, filename)
     tokens = []
     if text and len(text.encode("utf-8")) <= LIMIT and not isinstance(lexer, TextLexer):
         for css, run in groupby(lex(text, lexer), key=lambda token: _token_class(token[0])):
@@ -206,11 +211,13 @@ def render_sketch(sketch: dict[str, Any]) -> str:
 <header><div class="kicker">PAIR SKETCH</div><span id="status"></span></header>
 <h1>{escape(sketch["title"])}</h1>
 <p id="prompt">{escape(sketch["prompt"])}</p>
-<nav id="sources" aria-label="Change locations" hidden></nav>
+<div class="file-heading"><strong id="file">{escape(sketch.get("target"))}</strong>
+<nav id="sources" aria-label="Change locations" hidden></nav></div>
 <main>
   <section aria-labelledby="code-label">
     <div class="bar"><label id="code-label" for="code">Your sketch</label>
       <small><span id="language"></span> · <span id="count"></span></small></div>
+    <div id="task"></div>
     <div class="editor">
       <pre id="numbers" aria-hidden="true"></pre>
       <div class="canvas">
@@ -224,7 +231,7 @@ def render_sketch(sketch: dict[str, Any]) -> str:
     </div></footer>
   </section>
   <section aria-labelledby="chat-label">
-    <div class="bar"><span id="chat-label">Discussion</span><small>{escape(sketch["agent"])}</small></div>
+    <div class="bar"><span id="chat-label">Discussion</span><small>{escape(Path(sketch.get("target") or "").name or sketch["agent"])}</small></div>
     <div id="messages" role="log" aria-live="polite"></div>
     <div id="composer">
       <textarea id="question" rows="3" placeholder="Ask about a decision or edge case…" aria-label="Question"></textarea>

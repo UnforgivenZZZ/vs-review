@@ -2,7 +2,7 @@
   "name": "pair-review-mcp",
   "displayName": "Pair Review",
   "description": "Review terminal agent proposals through a local Python review engine.",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "publisher": "local-pair-review",
   "license": "MIT",
   "engines": {
@@ -31,6 +31,11 @@
       {"command": "pairReview.sendInlineComment", "title": "Send comment", "icon": "$(send)"}
     ],
     "customEditors": [{
+      "viewType": "pairReview.sketch",
+      "displayName": "Pair Sketch",
+      "selector": [{"filenamePattern": "**/.pair-review/sketches/*/*.sketch"}],
+      "priority": "default"
+    }, {
       "viewType": "pairReview.proposal",
       "displayName": "Pair Review",
       "selector": [{"filenamePattern": "*.dff"}],
