@@ -441,9 +441,52 @@ def test_sketch_cli_locations_and_new_file_language(workspace: Path):
         {"path": "cache file.py", "startLine": 2, "endLine": 3},
         {"path": "a.txt", "startLine": 1, "endLine": 1},
     ]
-    assert created["sources"] == expected
+    assert [s for item in created["sketches"] for s in item["sources"]] == expected
     status = cli(workspace, "sketch-status", created["id"], "--session", created["sessionId"])
-    assert json.loads(status.stdout)["sources"] == expected
+    assert json.loads(status.stdout)["sources"] == expected[:1]
     fresh = cli(workspace, "sketch", "--title", "New file", "--prompt", "Outline", "--language", "go")
     assert json.loads(fresh.stdout)["language"] == "go"
     assert json.loads(fresh.stdout)["sources"] == []
+
+
+def test_three_sketch_tabs_share_a_session_but_not_discussions(workspace: Path):
+    names = ["model.py", "train.py", "tests/test_model.py"]
+    original = "".join(f"value_{i} = {i}\n" for i in range(1, 500))
+    for name in names:
+        path = workspace / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(original)
+    result = cli(workspace, "sketch", "--session", "demo", "--title", "Activation", "--prompt", "设计接口",
+                 "--source", "model.py:53-91", "--hint", "激活函数",
+                 "--source", "train.py:63-77", "--hint", "参数",
+                 "--source", "train.py:131-139", "--hint", "初始化",
+                 "--source", "train.py:327-329", "--hint", "存储",
+                 "--source", "train.py:469-485", "--hint", "命令行",
+                 "--source", "tests/test_model.py:72-96", "--hint", "单测")
+    assert result.returncode == 0, result.stderr
+    entries = json.loads(result.stdout)["sketches"]
+    assert [entry["target"] for entry in entries] == names
+    assert len({entry["topic"] for entry in entries}) == 3
+    bridge = BridgeProcess(workspace)
+    try:
+        for entry, count in zip(entries, [1, 4, 1]):
+            tab = bridge.request("loadSketch", {"id": entry["id"]})
+            snapshot = Path(entry["file"]).read_text()
+            assert snapshot.count("# BEGIN SKETCH") == count
+            assert snapshot.count("# END SKETCH") == count
+            assert tab["filename"] == Path(entry["file"]).name
+            assert "value_499 = 499" in tab["html"]
+            bridge.request("sketchAction", {"id": entry["id"], "action": "ask", "body": entry["target"]})
+        for entry in entries:
+            event = json.loads(cli(workspace, "subscribe", entry["topic"], "--session", "demo",
+                                   "--after", "0", "--timeout", "1").stdout)
+            assert [c["body"] for c in event["comments"]] == [entry["target"]]
+            reply = cli(workspace, "sketch-reply", entry["id"], "--session", "demo",
+                        "--question", event["comments"][0]["id"], "--body", "Reply " + entry["target"])
+            assert reply.returncode == 0, reply.stderr
+        for entry in entries:
+            messages = bridge.request("sketchState", {"id": entry["id"]})["messages"]
+            assert [m["body"] for m in messages] == [entry["target"], "Reply " + entry["target"]]
+            assert (workspace / entry["target"]).read_text() == original
+    finally:
+        bridge.close()

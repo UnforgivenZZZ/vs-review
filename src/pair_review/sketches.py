@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import core, topics
+from . import core, sketch_document, topics
 
 
 def _text(value: Any, label: str, limit: int) -> str:
@@ -24,48 +23,50 @@ def _path(root: Path, identifier: str, suffix: str = ".json") -> Path:
     return core.safe(root, f".pair-review/sketches/{identifier}{suffix}", True)
 
 
-def source_path(root: Path, relative: str) -> Path:
-    path = core.safe(root, relative)
-    if not path.is_file():
-        raise ValueError(f"Sketch source file not found: {relative}")
-    return path
-
-
-def _source(root: Path, spec: str) -> dict:
-    match = re.fullmatch(r"([^:\r\n]+):([1-9][0-9]*)(?:-([1-9][0-9]*))?", spec)
-    if not match:
-        raise ValueError("Expected --source PATH:LINE or PATH:START-END (1-based)")
-    relative, first, last = match.groups()
-    start, end = int(first), int(last or first)
-    if end < start:
-        raise ValueError(f"Reversed sketch source range: {spec}")
-    path = source_path(root, relative)
-    # Match the editor's one empty line for a new or newline-terminated file.
-    with path.open(encoding="utf-8") as stream:
-        for _ in range(end - 1):
-            if not stream.readline().endswith("\n"):
-                raise ValueError(f"Sketch source range exceeds file length: {spec}")
-    return {"path": relative, "startLine": start, "endLine": end}
+def snapshot_path(root: Path, identifier: str, target: str) -> Path:
+    name = Path(target).name or "untitled"
+    return _path(root, identifier, f"/{name}.sketch")
 
 
 def create(root: Path, title: str, prompt: str, session: str | None, agent: str,
-           *, sources: list[str] | None = None, language: str | None = None) -> dict:
-    identifier = str(uuid.uuid4())
-    session = session if session is not None else f"session-{uuid.uuid4().hex[:12]}"
-    topic = topics.topic_for(session, identifier)
-    request = {
-        "id": identifier, "sessionId": session, "topic": topic,
-        "title": _text(title, "Title", 512), "prompt": _text(prompt, "Prompt", 20_000),
-        "agent": _text(agent, "Agent", 128), "createdAt": core._now(),
-        "sources": [_source(root, item) for item in sources or []],
+           *, sources: list[str] | None = None, language: str | None = None,
+           hints: list[str] | None = None, target: str | None = None) -> dict:
+    session = topics.validate_session(session) if session is not None else f"session-{uuid.uuid4().hex[:12]}"
+    common = {
+        "sessionId": session, "title": _text(title, "Title", 512),
+        "prompt": _text(prompt, "Prompt", 20_000), "agent": _text(agent, "Agent", 128),
         "language": _text(language, "Language", 100).strip() if language is not None else None,
+        "createdAt": core._now(),
     }
-    path = _path(root, identifier)
-    # Register before the file watcher can open the panel.
-    topics.register(root, topic, session, identifier, identifier)
-    core.json_write(path, request)
-    return {"id": identifier, "sessionId": session, "topic": topic, "topicCursor": "0", "file": str(path),
-            "sources": request["sources"], "language": request["language"]}
+    # Finish validation for the entire request before publishing any files.
+    documents = sketch_document.prepare(root, sources or [], hints or [], target, common["language"], prompt)
+    ids = [str(uuid.uuid4()) for _ in documents]
+    entries = []
+    for identifier, document in zip(ids, documents):
+        topic = topics.topic_for(session, identifier)
+        snapshot = snapshot_path(root, identifier, document["target"])
+        entries.append({"id": identifier, "sessionId": session, "topic": topic, "topicCursor": "0",
+                        "file": str(snapshot), "target": document["target"], "sources": document["sources"],
+                        "language": common["language"]})
+    # The primary manifest signals VS Code to open this group. Publish it last.
+    for entry, document in reversed(list(zip(entries, documents))):
+        identifier = entry["id"]
+        template = document.pop("template")
+        request = {**common, **document, "id": identifier, "topic": entry["topic"],
+                   "group": ids, "templateHash": core.hash_value(template)}
+        topics.register(root, entry["topic"], session, identifier, identifier)
+        core.atomic(entry["file"], template)
+        core.json_write(_path(root, identifier), request)
+    return {**entries[0], "sketches": entries}
+
+
+def template(root: Path, request: dict) -> str:
+    if "templateHash" not in request:
+        return ""  # Original scratch pads stored their drafts only in VS Code.
+    text = core.read_text(snapshot_path(root, request["id"], request["target"]))
+    if text is None or core.hash_value(text) != request["templateHash"]:
+        raise ValueError("Missing or changed .sketch snapshot. Recreate this sketch from the source.")
+    return text
 
 
 def state(root: Path, identifier: str, session: str | None = None) -> dict:
@@ -82,6 +83,12 @@ def state(root: Path, identifier: str, session: str | None = None) -> dict:
                 or type(source.get("startLine")) is not int or type(source.get("endLine")) is not int
                 or not 1 <= source["startLine"] <= source["endLine"]):
             raise ValueError("Invalid sketch source")
+    if "templateHash" in request:
+        group = request.get("group")
+        if (not isinstance(group, list) or identifier not in group
+                or not all(isinstance(item, str) and core.UUID_RE.fullmatch(item) for item in group)
+                or not isinstance(request.get("target"), str)):
+            raise ValueError("Invalid sketch group")
     topic = topics.topic_for(request["sessionId"], identifier)
     meta = topics.resolve(root, topic, session)
     if request["id"] != identifier or request["topic"] != topic or meta["proposal"] != identifier:
@@ -129,19 +136,23 @@ def act(root: Path, identifier: str, action: str, body: str = "", code: str = ""
                 "id": str(uuid.uuid4()), "author": "user", "body": _text(body, "Question", 20_000),
                 "at": core._now(),
             }
+            if current.get("target"):
+                question["target"] = current["target"]
             if code:
                 question["quotedCode"] = _text(code, "Attached code", core.LIMIT)
             comments.append(question)
         elif action == "submit":
             kind = "sketch-submitted"
             sketch = _text(code, "Sketch", core.LIMIT)
+            if core.hash_value(sketch) == current.get("templateHash"):
+                raise ValueError("Edit the marked section before submitting")
         elif action == "cancel":
             kind = "sketch-cancelled"
         else:
             raise ValueError("Unknown sketch action")
         topics.publish(
             root, current["topic"], current["sessionId"], identifier, identifier, 1,
-            str(uuid.uuid4()), kind=kind, comments=comments, sketch=sketch,
+            str(uuid.uuid4()), kind=kind, comments=comments, sketch=sketch, target=current.get("target"),
         )
         return state(root, identifier)
 

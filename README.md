@@ -1,10 +1,10 @@
-# Pair Review 0.5.1
+# Pair Review 0.6.0
 
 Two independent coding skills share a local Python CLI and one VS Code extension. Choose the skill for each task.
 
 | Skill | Who starts the design? | When does code change? |
 | --- | --- | --- |
-| [pair-sketch](skills/pair-sketch/SKILL.md) | You sketch one core module at a time and discuss it with your agent. | After you submit that module, the agent implements it in the workspace. Two subagents test and review the completed task. |
+| [pair-sketch](skills/pair-sketch/SKILL.md) | You sketch one core module at a time and discuss it with your agent. | Each submission applies to one file. The agent implements the submitted designs in the workspace. Two subagents test and review the completed task. |
 | [pair-review](skills/pair-review/SKILL.md) | The agent prepares complete candidate files. | The review engine applies approved hunks when you submit your decisions. |
 
 ### Pair Review workflow
@@ -85,32 +85,40 @@ Restart Qwen Code. The extension exposes `vs-review:pair-review` and `vs-review:
 python3 scripts/package.py
 ```
 
-In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.5.1.vsix`. The agent and VS Code must open the same project root.
+In VS Code, select **Extensions: Install from VSIX…** and install the generated `dist/pair-review-mcp-0.6.0.vsix`. The agent and VS Code must open the same project root.
 
 ## Pair Sketch usage
 
-Ask the agent to “Use pair-sketch to implement an LRU cache. Let me sketch the eviction logic first.” The agent reads the project, identifies the core decisions, then opens one empty sketch in VS Code. Write classes, functions, pseudocode or examples in your own style. Syntax and completeness are optional.
+Ask the agent to “Use pair-sketch to change cache eviction. Let me design the core logic.” Each file gets its own VS Code editor tab and discussion. Edit a copy of the source directly between the language-specific comments. Pseudocode, unfinished syntax and design notes are welcome.
 
-- **Source locations** open the relevant files beside the sketch, with the primary section selected. Click any file and line label to jump back to that section. Live syntax highlighting follows the selected file’s VS Code language. The local Python bridge colors the draft without publishing it to the agent.
-- **Send question** sends just the question. Check **Include selection** or **Include sketch** to share code with it. Editing the sketch clears the attachment. Replies appear in Discussion.
-- **Submit** shares the full sketch with the agent. It starts implementation of this module only. The extension never executes your sketch. The agent explains how your design maps to the code before opening the next module.
-- **Cancel** ends the workflow and discards the current private draft. Earlier implementations and already published discussion stay in place.
-- Closing the tab leaves the sketch open. Unsent drafts stay in VS Code workspace storage. Reopen via **Pair Sketch: Open Sketch**. Published sketches and questions are local to the project under `.pair-review/topics/`, with requests and replies in `.pair-review/sketches/`. Keep `.pair-review/` out of version control.
+```python
+def get(self, key):
+    # BEGIN SKETCH 1 · Sketch how a hit changes recency
+    return self.items[key]
+    # END SKETCH 1
+```
+
+- **Line buttons** jump to the marked sections in the same editor. Multiple locations in one file share one discussion. Files open in the same editor group.
+- **Send question** shares just the question with this file's agent thread. Check **Include selection** or **Include sketch** to share code too. The latter sends the entire annotated document. Editing clears the attachment.
+- **Submit** sends the current file’s edited sketch as design input to the agent. **Cancel** discards that file’s draft. Neither touches the original source directly or changes another file’s discussion, draft or decision.
+- **Pair Sketch: Open Sketch** restores a tab. Unsent edits stay in VS Code workspace storage. The original annotated copy lives at `.pair-review/sketches/<id>/<filename>.sketch`. Its adjacent manifest, replies and local topic log preserve context. Keep `.pair-review/` out of version control.
 
 The agent host must support background task completion notifications for automatic replies and subagents for independent final checks. The skill instructs the agent to launch one test runner and one PR-style reviewer in parallel, wait for both, and report results and unresolved findings. The extension itself does not launch models. Without wake-up support, resume the agent manually to read published state. Without delegation, the agent should disclose the limitation and run local checks.
 
 ### Sketch CLI
 
-For existing code, give the agent the primary location first. Each `--source` specifies a workspace-relative path with a 1-based line or inclusive range. Repeat the option for additional files or sections. Substitute the actual paths and lines from your project.
+Use one request per core module. Pass non-overlapping workspace-relative ranges with 1-based inclusive line numbers. Optionally add a `--hint` for each range in the same order.
 
 ```bash
-pair-review sketch --title "Cache eviction" --prompt "How should a cache hit change eviction order?" \
-  --source src/cache.py:24-47 --source tests/test_cache.py:15
+pair-review sketch --title "Cache eviction" --prompt "How does recency work?" \
+  --source src/cache.py:24-31 --hint "Update recency on a hit" \
+  --source src/cache.py:42-47 --hint "Choose the eviction policy" \
+  --source tests/test_cache.py:15 --hint "Cover updating an existing entry"
 ```
 
-For a new file, use `pair-review sketch --title "Cache" --prompt "Sketch the cache interface" --language python`. The optional `--language` override accepts Pygments aliases and common VS Code language IDs. Unknown languages fall back to filename detection or plain text. Older sketches without context still open in plain text.
+This request creates two independent tabs, `cache.py.sketch` and `test_cache.py.sketch`. Syntax and comments follow the filename. For a new file use `pair-review sketch --title "Cache" --prompt "Sketch the interface" --target src/cache.py --language python`. This leaves the source path absent. The optional `--language` overrides filename detection. For formats without comments, markers are sketch-only annotations.
 
-Optionally pass `--session` and `--agent`. Each sketch has a distinct topic and ID. The agent uses the returned fields in these commands.
+The JSON response lists each file under `sketches`. Top-level fields refer to the first file for single-file callers. Use each entry's own ID, topic and cursor to wait, respond and recover. The session ID may be shared.
 
 ```bash
 pair-review subscribe "$topic" --session "$sessionId" --after "$topicCursor"
@@ -118,7 +126,7 @@ pair-review sketch-reply "$id" --session "$sessionId" --question "$questionId" -
 pair-review sketch-status "$id" --session "$sessionId"
 ```
 
-The monitor returns `sketch-question`, `sketch-submitted` (with `sketch`), or `sketch-cancelled` in `kind`. New questions arrive in `comments` with an optional `quotedCode`. After answering, resume from the cursor of the last consumed event. Replies do not wake the monitor. Only the VS Code UI exposes Submit and Cancel. A sketch accepts up to 1 MiB of nonempty UTF-8 text.
+The monitor returns `sketch-question`, `sketch-submitted` (with `sketch`), or `sketch-cancelled` in `kind`. New questions arrive in `comments` with an optional `quotedCode`. After answering, resume from the cursor of the last consumed event. Replies do not wake the monitor. Only the VS Code UI exposes Submit and Cancel. Each annotated sketch accepts up to 1 MiB of UTF-8 text. Edit the template before submitting.
 
 ## Pair Review usage
 

@@ -103,11 +103,10 @@ def test_moved_sketch_source_does_not_prevent_discussion(workspace: Path):
     original = workspace / "a.txt"
     original.rename(workspace / "moved.txt")
     assert bridge.handle("loadSketch", {"id": sketch["id"]})["sources"] == sketch["sources"]
-    with pytest.raises(ValueError, match="not found"):
-        bridge.handle("sketchSource", {"path": "a.txt"})
+    assert "one" in bridge.handle("loadSketch", {"id": sketch["id"]})["html"]
     original.symlink_to(workspace / "moved.txt")
     with pytest.raises(ValueError, match="Symlinks"):
-        bridge.handle("sketchSource", {"path": "a.txt"})
+        sketches.create(workspace, "New", "Try", "s", "agent", sources=["a.txt:1"])
     assert sketches.act(workspace, sketch["id"], "ask", "File moved?")["status"] == "open"
 
 
@@ -125,4 +124,79 @@ def test_sketch_coloring_is_lossless_and_private(workspace: Path, language, file
     assert result["language"] == expected
     assert "".join(text for _, text in result["tokens"]) == snippet
     assert any(kind == "hljs-keyword" for kind, _ in result["tokens"])
+    assert not (workspace / ".pair-review").exists()
+
+
+@pytest.mark.parametrize(("file", "prefix", "suffix"), [
+    ("module.py", "# ", ""), ("lib.rs", "// ", ""), ("app.ts", "// ", ""),
+    ("app.java", "// ", ""), ("lib.cpp", "// ", ""), ("script.sh", "# ", ""),
+    ("query.sql", "-- ", ""), ("main.lua", "-- ", ""),
+    ("index.html", "<!-- ", " -->"), ("style.css", "/* ", " */"),
+])
+def test_sketch_documents_contain_source_and_language_comments(workspace, file, prefix, suffix):
+    source = workspace / file
+    raw = b"before\r\n    existing\r\nafter\r\n"
+    source.write_bytes(raw)
+    result = sketches.create(workspace, "Design", "What changes?", "session", "agent",
+                             sources=[f"{file}:2"], hints=["改这里"])
+    document = Path(result["file"])
+    assert document.name == file + ".sketch"
+    expected = (f"before\n    {prefix}BEGIN SKETCH 1 · 改这里{suffix}\n"
+                f"    existing\n    {prefix}END SKETCH 1{suffix}\nafter\n")
+    assert document.read_text() == expected
+    assert source.read_bytes() == raw
+    with pytest.raises(ValueError, match="Edit the marked section"):
+        sketches.act(workspace, result["id"], "submit", code=expected)
+    assert topics.cursor(workspace, result["topic"]) == "0"
+
+
+def test_per_file_drafts_topics_discussions_and_decisions_are_independent(workspace):
+    (workspace / "app.py").write_text("class A:\n    def get(self):\n        pass\n")
+    (workspace / "ui.ts").write_text("const x = 1;")
+    batch = sketches.create(workspace, "Cache", "Define interface", "same", "agent",
+                            sources=["app.py:3", "ui.ts:1", "app.py:1"],
+                            hints=["Handle miss", "Render result", "Choose name"])
+    a, b = batch["sketches"]
+    assert a["id"] == batch["id"] and a["topic"] != b["topic"]
+    assert a["target"] == "app.py" and b["target"] == "ui.ts"
+    template = Path(a["file"]).read_text()
+    assert template.index("# BEGIN SKETCH 1 · Choose name") < template.index("# BEGIN SKETCH 2 · Handle miss")
+    assert "Render result" not in template
+    assert Path(b["file"]).read_text().startswith("// BEGIN SKETCH 1 · Render result")
+    first = sketches.act(workspace, a["id"], "ask", "A?", "def get")
+    assert topics.cursor(workspace, b["topic"]) == "0"
+    second = sketches.act(workspace, b["id"], "ask", "B?")
+    question = first["messages"][0]
+    assert question["target"] == "app.py"
+    with pytest.raises(ValueError, match="Unknown sketch question"):
+        sketches.reply(workspace, b["id"], "same", question["id"], "wrong")
+    sketches.reply(workspace, a["id"], "same", question["id"], "answer A")
+    assert [m["body"] for m in sketches.state(workspace, a["id"])["messages"]] == ["A?", "answer A"]
+    assert [m["body"] for m in sketches.state(workspace, b["id"])["messages"]] == ["B?"]
+    revised = template.replace("pass", "return None")
+    sketches.act(workspace, a["id"], "submit", code=revised)
+    event = topics.subscribe(workspace, a["topic"], "same", after=first["topicCursor"], timeout=1)
+    assert event["target"] == "app.py" and event["sketch"] == revised
+    assert sketches.state(workspace, b["id"])["status"] == "open"
+    sketches.act(workspace, b["id"], "cancel")
+    event = topics.subscribe(workspace, b["topic"], "same", after=second["topicCursor"], timeout=1)
+    assert event["kind"] == "sketch-cancelled" and event["target"] == "ui.ts"
+    assert sketches.state(workspace, a["id"])["status"] == "submitted"
+    assert (workspace / "app.py").read_text().endswith("pass\n")
+    assert (workspace / "ui.ts").read_text() == "const x = 1;"
+
+
+def test_new_target_only_creates_sketch_and_never_creates_real_file(workspace):
+    item = sketches.create(workspace, "New cache", "Design API", "s", "agent", target="src/new_cache.py")
+    assert Path(item["file"]).read_text() == "# BEGIN SKETCH 1 · Design API\n\n# END SKETCH 1"
+    assert not (workspace / "src").exists()
+    with pytest.raises(ValueError, match="Target exists"):
+        sketches.create(workspace, "Known", "Design API", "s", "agent", target="a.txt")
+
+
+def test_invalid_groups_never_publish_partial_sketches(workspace):
+    with pytest.raises(ValueError, match="Overlapping"):
+        sketches.create(workspace, "T", "P", "s", "agent", sources=["a.txt:1-3", "a.txt:2-4"])
+    with pytest.raises(ValueError, match="hint"):
+        sketches.create(workspace, "T", "P", "s", "agent", sources=["a.txt:1", "a.txt:4"], hints=["H"])
     assert not (workspace / ".pair-review").exists()

@@ -1,76 +1,41 @@
 'use strict';
 const path = require('node:path');
 
-// Keep the source group beside the sketch and leave keyboard focus in the sketch.
-async function showSource(vscode, folder, panel, bridge, source) {
-  await bridge.request('sketchSource', {path: source.path});
-  const uri = vscode.Uri.joinPath(folder.uri, ...source.path.split('/'));
-  const document = await vscode.workspace.openTextDocument(uri);
-  const start = Math.min(source.startLine, document.lineCount) - 1;
-  const end = Math.min(source.endLine, document.lineCount) - 1;
-  const selection = new vscode.Range(document.lineAt(start).range.start, document.lineAt(end).range.end);
-  const editor = await vscode.window.showTextDocument(document, {
-    viewColumn: panel.viewColumn ? panel.viewColumn + 1 : vscode.ViewColumn.Beside,
-    preview: false, preserveFocus: true, selection
-  });
-  editor.revealRange(selection, vscode.TextEditorRevealType.InCenter);
-  if (source.endLine > document.lineCount) {
-    vscode.window.showWarningMessage(`Pair Sketch: ${source.path} is now shorter. Showing the nearest available lines.`);
-  }
-  return document.languageId;
-}
-
 function registerSketches(vscode, context, bridgeFor) {
   const pattern = '**/.pair-review/sketches/*.json';
-  const panels = new Map();
+  const legacyPanels = new Map();
   const showError = error => vscode.window.showErrorMessage(`Pair Sketch: ${error.message}`);
 
-  async function open(uri) {
+  function workspace(uri) {
     const folder = vscode.workspace.getWorkspaceFolder(uri);
-    const root = folder?.uri.fsPath;
-    if (!vscode.workspace.isTrusted || !root ||
-        path.dirname(uri.fsPath) !== path.join(root, '.pair-review', 'sketches')) {
-      throw new Error('Open the sketch’s project root as a trusted workspace folder.');
+    if (!folder || !vscode.workspace.isTrusted) throw new Error('Open a trusted project folder.');
+    const root = folder.uri.fsPath;
+    const directory = path.join(root, '.pair-review', 'sketches');
+    const relative = path.relative(directory, uri.fsPath).split(path.sep);
+    const custom = relative.length === 2 && relative[1].endsWith('.sketch');
+    if (!custom && (relative.length !== 1 || !relative[0].endsWith('.json'))) {
+      throw new Error('Open the sketch’s project root as a workspace folder.');
     }
-    const id = path.basename(uri.fsPath, '.json');
+    const id = custom ? relative[0] : path.basename(relative[0], '.json');
+    return {folder, bridge: bridgeFor(root), id};
+  }
+
+  async function connect(uri, panel) {
+    const {folder, bridge, id} = workspace(uri);
     const key = 'pairSketch.' + uri.toString();
-    if (panels.has(key)) return panels.get(key).reveal();
-    const bridge = bridgeFor(root);
     const initial = await bridge.request('loadSketch', {id});
-    if (panels.has(key)) return panels.get(key).reveal();
-    const panel = vscode.window.createWebviewPanel(
-      'pairReview.sketch', 'Sketch: ' + initial.title, vscode.ViewColumn.Active,
-      {enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true}
-    );
-    panels.set(key, panel);
+    if (initial.filename && path.basename(uri.fsPath) !== initial.filename) {
+      throw new Error('The sketch file does not match its request.');
+    }
+    panel.title = initial.target ? path.basename(initial.target) + '.sketch' : 'Sketch: ' + initial.title;
+    panel.webview.options = {enableScripts: true, localResourceRoots: []};
     let disposed = false;
     let closed = false;
     const post = message => !disposed && panel.webview.postMessage(message);
     const error = err => post({type: 'error', message: err.message});
-    const sources = initial.sources || [];
-    let syntax = {language: initial.language, filename: sources[0]?.path || ''};
-    const jump = async index => {
-      const source = sources[index];
-      const detected = await showSource(vscode, folder, panel, bridge, source);
-      syntax = {
-        language: initial.language || (detected === 'plaintext' ? null : detected),
-        filename: source.path
-      };
-      post({type: 'location', index});
-    };
-    const openSources = async () => {
-      // Open each file once, with the primary location visible on top.
-      const files = new Map();
-      sources.forEach((source, i) => {
-        if (!files.has(source.path)) files.set(source.path, i);
-      });
-      for (const index of [...files.values()].reverse()) {
-        if (disposed) break;
-        try { await jump(index); } catch (err) { showError(err); }
-      }
-    };
+    const filename = initial.target || initial.sources?.[0]?.path || '';
     const update = (state, action) => {
-      if (state.status !== 'open') {
+      if (state.status !== 'open' && !closed) {
         closed = true;
         context.workspaceState.update(key, undefined).then(undefined, showError);
       }
@@ -91,15 +56,11 @@ function registerSketches(vscode, context, bridgeFor) {
       try {
         if (message.type === 'ready') {
           post({type: 'restore', draft: context.workspaceState.get(key)});
-          await openSources();
           await refresh();
-        } else if (message.type === 'source' && Number.isInteger(message.index) && sources[message.index]) {
-          await jump(message.index);
         } else if (message.type === 'syntax') {
-          const result = await bridge.request('sketchSyntax', {...syntax, code: message.code});
+          const result = await bridge.request('sketchSyntax', {language: initial.language, filename, code: message.code});
           post({type: 'syntax', revision: message.revision, ...result});
         } else if (message.type === 'draft' && !closed) {
-          // Unsent edits stay in VS Code workspace storage.
           await context.workspaceState.update(key, {code: message.code, body: message.body});
         } else if (message.type === 'action') {
           const {action, body, code} = message;
@@ -111,18 +72,52 @@ function registerSketches(vscode, context, bridgeFor) {
     panel.onDidDispose(() => {
       disposed = true;
       watcher.dispose();
-      panels.delete(key);
     });
     panel.webview.html = initial.html;
+  }
+
+  const provider = {
+    async openCustomDocument(uri) { return {uri, dispose() {}}; },
+    async resolveCustomEditor(document, panel) {
+      try { await connect(document.uri, panel); } catch (err) { showError(err); }
+    }
+  };
+  context.subscriptions.push(vscode.window.registerCustomEditorProvider('pairReview.sketch', provider, {
+    supportsMultipleEditorsPerDocument: false, webviewOptions: {retainContextWhenHidden: true}
+  }));
+
+  async function open(folder, id, summary) {
+    const dir = vscode.Uri.joinPath(folder.uri, '.pair-review', 'sketches');
+    if (summary.filename) {
+      const file = vscode.Uri.joinPath(dir, id, summary.filename);
+      return vscode.commands.executeCommand('vscode.openWith', file, 'pairReview.sketch',
+        {viewColumn: vscode.ViewColumn.Active, preview: false});
+    }
+    // Older requests have no annotated file. Keep their existing drafts accessible.
+    const uri = vscode.Uri.joinPath(dir, id + '.json');
+    const key = uri.toString();
+    if (legacyPanels.has(key)) return legacyPanels.get(key).reveal();
+    const panel = vscode.window.createWebviewPanel('pairReview.sketch', summary.title,
+      vscode.ViewColumn.Active, {retainContextWhenHidden: true});
+    legacyPanels.set(key, panel);
+    panel.onDidDispose(() => legacyPanels.delete(key));
+    await connect(uri, panel);
   }
 
   const requests = vscode.workspace.createFileSystemWatcher(pattern);
   context.subscriptions.push(requests, requests.onDidCreate(async uri => {
     if (!vscode.workspace.isTrusted) return;
     try {
-      if (vscode.workspace.getConfiguration('pairReview').get('autoOpen', true) ||
-          await vscode.window.showInformationMessage('Your agent requested a code sketch.', 'Open sketch')) {
-        await open(uri);
+      const {folder, bridge, id} = workspace(uri);
+      const summary = await bridge.request('sketchSummary', {id});
+      const group = summary.group || [id];
+      if (group[0] !== id) return;
+      if (!vscode.workspace.getConfiguration('pairReview').get('autoOpen', true) &&
+          !await vscode.window.showInformationMessage('Your agent requested a code sketch.', 'Open sketch')) return;
+      // Each file gets a pinned custom editor in the same group. Show the primary file last.
+      for (const member of [...group].reverse()) {
+        const info = member === id ? summary : await bridge.request('sketchSummary', {id: member});
+        await open(folder, member, info);
       }
     } catch (err) { showError(err); }
   }));
@@ -132,12 +127,11 @@ function registerSketches(vscode, context, bridgeFor) {
       const items = [];
       let skipped = 0;
       for (const uri of files) {
-        const root = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
-        if (!root || path.dirname(uri.fsPath) !== path.join(root, '.pair-review', 'sketches')) continue;
-        const id = path.basename(uri.fsPath, '.json');
         try {
-          const summary = await bridgeFor(root).request('sketchSummary', {id});
-          items.push({label: summary.title, description: summary.status, detail: summary.createdAt, uri});
+          const {folder, bridge, id} = workspace(uri);
+          const summary = await bridge.request('sketchSummary', {id});
+          items.push({label: summary.target || summary.title, description: summary.status,
+            detail: summary.createdAt, folder, id, summary});
         } catch {
           skipped++;
         }
@@ -149,7 +143,7 @@ function registerSketches(vscode, context, bridgeFor) {
       if (!items.length) return vscode.window.showInformationMessage('No sketches yet. Ask your agent to start Pair Sketch.');
       items.sort((a, b) => b.detail.localeCompare(a.detail));
       const picked = await vscode.window.showQuickPick(items, {placeHolder: 'Choose a sketch'});
-      if (picked) await open(picked.uri);
+      if (picked) await open(picked.folder, picked.id, picked.summary);
     } catch (err) { showError(err); }
   }));
 }
